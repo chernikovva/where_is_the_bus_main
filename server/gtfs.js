@@ -313,12 +313,15 @@ export function decodeRealtime(buf) {
 // ---------- Връзка с НТД: каталог, сваляне, автоматично обновяване ----------
 const getJSON = async p => { const r = await fetch(NAP + p, { headers: UA }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); };
 
+// GTFS_SKIP: по желание, регулярен израз за пропускане на големи набори (напр. "София") при малко памет на сървъра
+const SKIP = process.env.GTFS_SKIP ? new RegExp(process.env.GTFS_SKIP, "i") : null;
+
 export class FeedStore {
   constructor(dir, log = console.log) {
     this.dir = dir; this.log = log; this.feeds = new Map(); this.rt = new Map();
     fs.mkdirSync(dir, { recursive: true });
     for (const f of fs.readdirSync(dir)) if (f.endsWith(".json") && f !== "index.json") {
-      try { const d = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); if (d.v === 3) this.feeds.set(d.id, new Feed(d)); } catch (e) { log(`Разписания: файлът ${f} не се чете (${e.message}).`); }
+      try { const d = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); if (d.v === 3 && !(SKIP && SKIP.test(d.name))) this.feeds.set(d.id, new Feed(d)); } catch (e) { log(`Разписания: файлът ${f} не се чете (${e.message}).`); }
     }
   }
   get trains() { return [...this.feeds.values()].find(f => f.isTrain) || null; }
@@ -329,7 +332,7 @@ export class FeedStore {
     try {
       const datasets = await getJSON("/api/catalog/datasets/");
       for (const d of datasets) {
-        if (!d.is_active) continue;
+        if (!d.is_active || (SKIP && SKIP.test(d.name))) continue;
         try {
           const subs = await getJSON(`/api/catalog/datasets/${d.id}/subsets?locale=bg`);
           const st = subs.find(s => s.format === "gtfs-static" && s.is_active !== false);
