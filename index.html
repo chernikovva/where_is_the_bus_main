@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="bg" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#e8f4ff">
+  <title>Къде е рейсът?</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Oswald:wght@500;600&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div id="map"></div>
+
+  <aside class="panel" id="panel">
+    <div class="grip" id="grip"></div>
+    <div class="brand"><div class="mark"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect x="4" y="4" width="16" height="14" rx="2.2" fill="#fff"/><rect x="6" y="6.3" width="12" height="5.4" rx=".8" fill="currentColor"/><circle cx="8" cy="15" r="1.3" fill="currentColor"/><circle cx="16" cy="15" r="1.3" fill="currentColor"/><rect x="5.6" y="17.5" width="2.8" height="3" rx=".8" fill="#fff"/><rect x="15.6" y="17.5" width="2.8" height="3" rx=".8" fill="#fff"/></svg></div><div><b>Къде е рейсът?</b><span>от всяка точка до всяка точка в България</span></div></div>
+
+    <div class="route-form">
+      <div class="dots"><i class="o"></i><i class="line"></i><i class="d"></i></div>
+      <div class="fields">
+        <div class="field"><input id="from" placeholder="Откъде?" autocomplete="off" aria-label="Откъде"><div class="dropdown hidden" id="fromRes"></div></div>
+        <div class="field"><input id="to" placeholder="Докъде?" autocomplete="off" aria-label="Докъде"><div class="dropdown hidden" id="toRes"></div></div>
+      </div>
+      <button id="swap" class="round" title="Размени" aria-label="Размени">⇅</button>
+    </div>
+    <div class="whenbar"><button id="whenBtn" class="whenbtn"></button><div id="whenBox" class="whenbox hidden"></div></div>
+    <div class="quick" id="quick"></div>
+
+    <div id="content"></div>
+  </aside>
+
+  <div class="topright">
+    <div class="clock" id="clockBox" title="Демо версия: автобусите са симулирани"><span class="demo-badge">ДЕМО</span><span class="live-dot"></span><b id="clock">--:--</b></div>
+    <button id="avatar" class="avatar" aria-label="Профил и настройки"></button>
+  </div>
+
+  <div id="profile" class="profile hidden" role="dialog" aria-label="Профил"></div>
+  <div id="modal" class="modal hidden"><div class="modal-box"><button class="close" id="modalClose" aria-label="Затвори">✕</button><div id="modalBody"></div></div></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <template id="tplPhone">
+    <h2>Пътувам</h2>
+    <p class="hint">Приложението в телефона на пътника. Пуснете го, когато се качите. Телефонът споделя местоположението анонимно и само докато пътувате, без връзка с профила ви.</p>
+    <div class="phone"><iframe src="/phone.html" title="Приложение за телефон"></iframe></div>
+    <p class="hint">На истински телефон отворете <code class="phoneUrl"></code>. За истински GPS адресът трябва да е с HTTPS.</p>
+  </template>
+
+  <template id="tplInfo">
+    <h2>Как работи</h2>
+    <div class="prose">
+      <p><b>Идеята.</b> Автобусите нямат GPS. Телефоните на пътниците в един автобус обаче се движат заедно. Ако няколко анонимни телефона се движат по една линия с еднаква скорост и спират на спирките, това е автобусът.</p>
+      <h3>Търсене на маршрут</h3>
+      <p>Всички линии и жп мрежата са един граф: спирки, возене, качване, прекачване пеша до 350 м. Алгоритъмът на Дейкстра намира най-бързия път с толкова прекачвания, колкото са нужни. Където няма обществен транспорт, маршрутът включва участък „без линия“ (такси, кола или пеша), ясно отбелязан. Затова маршрут има от всяка точка до всяка точка. Пешеходните участъци минават по истински улици и тротоари, а не направо през сградите (услуга на OpenStreetMap, routing.openstreetmap.de).</p>
+      <h3>На живо</h3>
+      <p>Показва се само автобусът, на който трябва да се качите сега. Когато стигнете до прекачването (по вашето местоположение или с бутона), се показва следващият.</p>
+      <h3>Поверителност</h3>
+      <ul><li>Местоположението никога не се свързва с профила ви.</li><li>Нов анонимен идентификатор за всяко пътуване.</li><li>Точките се изтриват след края на курса.</li><li>Паролата се пази само като криптографски хеш.</li></ul>
+      <h3>Данни</h3>
+      <ul>
+        <li>599 линии от OpenStreetMap: автобуси, трамваи, тролейбуси и метро, вкл. София, Пловдив, Варна, Бургас, Стара Загора и други (© сътрудниците на OpenStreetMap, ODbL).</li>
+        <li>Разписания: от Националната точка за достъп (sipbg.gov.bg/bgnap), където БДЖ и общините ги публикуват. Има разписания за влаковете и за градския транспорт на София, Варна, Пловдив, Стара Загора, Плевен, Благоевград, Сливен, Добрич, Казанлък, Велико Търново, Ямбол, Самоков, Силистра и линии около Карлово. Приложението проверява за нови файлове на всеки 12 часа и добавя само новите градове и разписания, без рестарт.</li><li>Закъсненията на влаковете са на живо, от същото място.</li>
+        <li>Междуградските линии около Поморие са от обществените поръчки на Община Поморие.</li>
+        <li>За повечето междуградски автобуси няма публични данни. Няма измислени линии: там маршрутът показва „без линия“.</li>
+        <li><b>Това е демо версия.</b> Автобусите са симулирани, само по линията, която гледате. Алгоритъмът получава само анонимни точки, както от истински телефони.</li>
+        <li>Където има официално разписание, часовете са по него. Където няма, времето е ориентировъчно, от обичайния интервал за вида линия.</li><li>Заетостта на автобуса е оценка: броят телефони с приложението, умножен по 4.</li>
+        <li>Картата е векторна и се рисува с WebGL (MapLibre, плочки OpenFreeMap), както при Google Maps, затова е плавна.</li>
+      </ul>
+    </div>
+  </template>
+
+  <template id="tplPhoneEn">
+    <h2>Riding</h2>
+    <p class="hint">The app on the passenger's phone. Start it when you get on. The phone shares its location anonymously and only while you travel, with no link to your profile.</p>
+    <div class="phone"><iframe src="/phone.html" title="Phone app"></iframe></div>
+    <p class="hint">On a real phone open <code class="phoneUrl"></code>. Real GPS needs an HTTPS address.</p>
+  </template>
+
+  <template id="tplInfoEn">
+    <h2>How it works</h2>
+    <div class="prose">
+      <p><b>The idea.</b> Buses have no GPS, but the phones of passengers on one bus move together. If several anonymous phones move along one line at the same speed and stop at the stops, that is the bus.</p>
+      <h3>Route search</h3>
+      <p>All lines and the rail network form one graph: stops, riding, boarding, walking transfers up to 350 m. Dijkstra's algorithm finds the fastest path with as many transfers as needed. Where there is no public transport, the route includes a clearly marked "no line" section (taxi, car or walking). That is why there is a route from any point to any point. Walking sections follow real streets and pavements instead of cutting through buildings (OpenStreetMap service, routing.openstreetmap.de).</p>
+      <h3>Live</h3>
+      <p>Only the vehicle you need to board now is shown. When you reach the transfer (by your location or with the button), the next one appears.</p>
+      <h3>Privacy</h3>
+      <ul><li>Your location is never linked to your profile.</li><li>A new anonymous ID for every trip.</li><li>Points are deleted after the trip ends.</li><li>Passwords are kept only as a cryptographic hash.</li></ul>
+      <h3>Data</h3>
+      <ul>
+        <li>599 lines from OpenStreetMap: buses, trams, trolleybuses and metro, incl. Sofia, Plovdiv, Varna, Burgas, Stara Zagora and others (© OpenStreetMap contributors, ODbL).</li>
+        <li>Timetables: from the Bulgarian National Access Point (sipbg.gov.bg/bgnap), where BDZ and the municipalities publish them. There are timetables for trains and for city transport in Sofia, Varna, Plovdiv, Stara Zagora, Pleven, Blagoevgrad, Sliven, Dobrich, Kazanlak, Veliko Tarnovo, Yambol, Samokov, Silistra and lines around Karlovo. The app checks for new files every 12 hours and adds new cities and timetables by itself, without a restart.</li><li>Train delays are live, from the same source.</li>
+        <li>Intercity lines around Pomorie come from Pomorie Municipality public tenders.</li>
+        <li>Most intercity buses have no public data. No lines are invented: there the route shows "no line".</li>
+        <li><b>This is a demo version.</b> Vehicles are simulated, only on the line you are watching. The algorithm receives only anonymous points, as it would from real phones.</li>
+        <li>Where an official timetable exists, times follow it. Elsewhere the time is an estimate based on the usual interval for the line type.</li><li>Bus crowding is an estimate: the number of phones with the app, times 4.</li>
+        <li>The map is vector based and drawn with WebGL (MapLibre, OpenFreeMap tiles), like Google Maps, so it is smooth.</li>
+      </ul>
+    </div>
+  </template>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

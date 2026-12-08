@@ -1,0 +1,23 @@
+* { box-sizing: border-box; }
+body.phone-app { margin: 0; font-family: "Manrope", "Segoe UI", Arial, sans-serif; font-feature-settings: "locl" 0; background: #0b1020; color: #e2e8f0; min-height: 100vh; }
+header { display: flex; justify-content: space-between; align-items: center; padding: 16px 18px; background: linear-gradient(135deg, #6366f1, #06b6d4); color: #fff; }
+header span { font-size: 13px; opacity: .9; }
+main { padding: 16px 18px 30px; }
+h2 { font-size: 20px; margin: 8px 0 12px; color: #fff; }
+input { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid #334155; background: #111827; color: #fff; font: inherit; }
+.list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.list button { all: unset; cursor: pointer; padding: 12px 14px; border-radius: 12px; background: #111827; border: 1px solid #1f2937; display: flex; flex-direction: column; }
+.list button:hover { border-color: #6366f1; }
+.list small, .small { color: #94a3b8; font-size: 12.5px; }
+button.link { all: unset; cursor: pointer; color: #a5b4fc; font-size: 14px; }
+.sharing { display: inline-flex; align-items: center; gap: 8px; background: rgba(16, 185, 129, .15); color: #34d399; padding: 6px 12px; border-radius: 20px; font-weight: 700; font-size: 13px; }
+.pulse { width: 9px; height: 9px; border-radius: 50%; background: #10b981; animation: p 1.4s infinite; }
+@keyframes p { 0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, .7); } 100% { box-shadow: 0 0 0 12px rgba(16, 185, 129, 0); } }
+.card { background: #111827; border: 1px solid #1f2937; border-radius: 16px; padding: 14px 16px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 3px; }
+.card small { color: #94a3b8; font-size: 12px; }
+.card b { font-size: 19px; color: #fff; }
+button.primary, button.danger { width: 100%; padding: 14px; border-radius: 14px; border: none; font: inherit; font-weight: 700; cursor: pointer; margin-top: 10px; }
+button.primary { background: linear-gradient(135deg, #6366f1, #06b6d4); color: #fff; }
+button.danger { background: #7f1d1d; color: #fecaca; }
+.done { text-align: center; padding-top: 30px; }
+.done .big { font-size: 56px; color: #34d399; }

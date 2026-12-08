@@ -1,0 +1,10 @@
+node_modules/
+dist/
+# потребители и пароли (хешове): не се качват
+data-users.json
+# разписанията се свалят автоматично при пускане
+data-gtfs/
+# стари файлове
+data-bdz.json
+server/bdz.js
+_to_delete/
