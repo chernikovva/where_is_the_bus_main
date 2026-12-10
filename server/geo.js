@@ -40,6 +40,27 @@ export function project(pts, cum, p) {
   return best;
 }
 
+// Проекция на спирка по трасето, само напред от предишната спирка. Важно за кръгови линии
+// (напр. „Лозенец => Младост 4 => Лозенец“), където трасето минава два пъти покрай едни и същи улици:
+// взима първото място напред, което е близо до спирката, а не най-близкото изобщо.
+export function projectForward(pts, cum, p, from = 0, near = 45, look = 400) {
+  let best = null, good = null;
+  for (let i = 1; i < pts.length; i++) {
+    if (cum[i] < from) continue;
+    const a = pts[i - 1], b = pts[i];
+    const dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy, L = Math.sqrt(L2);
+    const tmin = L ? Math.max(0, (from - cum[i - 1]) / L) : 0;
+    let t = L2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2 : 0;
+    t = Math.max(tmin, Math.min(1, t));
+    const off = Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+    const along = cum[i - 1] + t * L;
+    if (!best || off < best.offset) best = { along, offset: off };
+    if (good) { if (along > good.limit) break; if (off < good.offset) Object.assign(good, { along, offset: off }); }
+    else if (off < near) good = { along, offset: off, limit: along + look };
+  }
+  return good ? { along: good.along, offset: good.offset } : best || { along: from, offset: Infinity };
+}
+
 export function gaussian(rng, sigma) {
   let u = 0, v = 0;
   while (u === 0) u = rng();
@@ -77,7 +98,7 @@ export function prepareRoute(r) {
   const nom = NOMINAL[r.kind] || NOMINAL["извънградска/друга"];
   let last = 0;
   const stops = r.stops.map((s, i) => {
-    let along = project(pts, cum, toXY(s.lon, s.lat)).along;
+    let along = projectForward(pts, cum, toXY(s.lon, s.lat), last).along;
     if (along < last) along = last;          // спирките винаги вървят напред по трасето
     last = along;
     return { name: s.n, lat: s.lat, lon: s.lon, along, idx: i };
