@@ -9,7 +9,8 @@
     "dev": "vite --open",
     "build": "vite build",
     "start": "node server/server.js",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:vercel": "node tools/fetch-gtfs.js && vite build"
   },
   "dependencies": {
     "leaflet": "^1.9.4",
@@ -20,6 +21,6 @@
     "vitest": "^3.0.0"
   },
   "engines": {
-    "node": ">=20"
+    "node": "22.x"
   }
 }

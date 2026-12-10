@@ -11,6 +11,8 @@ import { Router } from "./router.js";
 import { Users } from "./users.js";
 import { FeedStore } from "./gtfs.js";
 import { walkPaths } from "./walk.js";
+import os from "node:os";
+import { kv, hasKV } from "./kv.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DATA = path.join(ROOT, "public", "data");
@@ -29,16 +31,17 @@ const sofiaDay = () => {
 };
 const hm = sec => { sec = ((sec % 86400) + 86400) % 86400; return `${String(Math.floor(sec / 3600)).padStart(2, "0")}:${String(Math.floor(sec / 60) % 60).padStart(2, "0")}`; };
 
-export function createApp({ autoStart = true } = {}) {
+// serverless = true на Vercel: файловете са само за четене, разписанията идват готови от сглобяването
+export function createApp({ autoStart = true, serverless = false } = {}) {
   const raw = JSON.parse(fs.readFileSync(path.join(DATA, "routes.json"), "utf8"));
   for (const r of raw) if (r.id.startsWith("P")) r.kind = "извънградска";
   const routes = raw.filter(r => r.geom.length > 1 && r.stops.length > 1).map(prepareRoute);
   const byId = new Map(routes.map(r => [r.id, r]));
   const router = new Router(routes, JSON.parse(fs.readFileSync(path.join(DATA, "rail.json"), "utf8")));
-  const users = new Users(path.join(ROOT, "data-users.json"));
+  const users = new Users(serverless ? path.join(os.tmpdir(), "data-users.json") : path.join(ROOT, "data-users.json"));
   // истински разписания от Националната точка за достъп (БДЖ и градовете); обновяват се сами
   const feeds = new FeedStore(path.join(ROOT, "data-gtfs"));
-  if (autoStart) feeds.auto();
+  if (autoStart && !serverless) feeds.auto();
   const isCity = k => /градска|трамвай|тролейбус|метро/.test(k || "");
 
   // към всеки вариант: истинските часове на влаковете и автобусите (където има разписание), закъснения на влаковете
@@ -312,15 +315,18 @@ export function createApp({ autoStart = true } = {}) {
       if (p === "/api/share" && req.method === "POST") {
         const b = await body(req);
         const id = Math.random().toString(36).slice(2, 10);
-        shares.set(id, { at: Date.now(), data: { title: String(b.title || "").slice(0, 120), legs: (b.legs || []).slice(0, 20), active: b.active ?? 0, eta: b.eta || null, status: b.status || "", lang: b.lang } });
+        const sh = { at: Date.now(), data: { title: String(b.title || "").slice(0, 120), legs: (b.legs || []).slice(0, 20), active: b.active ?? 0, eta: b.eta || null, status: b.status || "", lang: b.lang } };
+        shares.set(id, sh);
+        if (hasKV) await kv.set(`kr:share:${id}`, sh, 8 * 3600).catch(() => {});
         return json(res, { id });
       }
       const sm = /^\/api\/share\/([a-z0-9]{6,12})$/.exec(p);
       if (sm) {
-        const sh = shares.get(sm[1]);
+        let sh = shares.get(sm[1]);
+        if (hasKV) { try { sh = (await kv.get(`kr:share:${sm[1]}`)) || sh; } catch { /* */ } }
         if (!sh || Date.now() - sh.at > 8 * 3600e3) return json(res, { error: "Споделянето е изтекло." }, 404);
-        if (req.method === "PUT") { const b = await body(req); Object.assign(sh.data, { active: b.active, eta: b.eta, status: String(b.status || "").slice(0, 200), updated: Date.now() }); return json(res, { ok: true }); }
-        if (req.method === "DELETE") { shares.delete(sm[1]); return json(res, { ok: true }); }
+        if (req.method === "PUT") { const b = await body(req); Object.assign(sh.data, { active: b.active, eta: b.eta, status: String(b.status || "").slice(0, 200), updated: Date.now() }); shares.set(sm[1], sh); if (hasKV) await kv.set(`kr:share:${sm[1]}`, sh, 8 * 3600).catch(() => {}); return json(res, { ok: true }); }
+        if (req.method === "DELETE") { shares.delete(sm[1]); if (hasKV) await kv.del(`kr:share:${sm[1]}`).catch(() => {}); return json(res, { ok: true }); }
         return json(res, sh.data);
       }
       if (p === "/api/search") {
@@ -341,12 +347,20 @@ export function createApp({ autoStart = true } = {}) {
       }
       // ---------- профили ----------
       const token = (req.headers.authorization || "").replace(/^Bearer /, "");
-      if (p === "/api/register" && req.method === "POST") { const b = await body(req); const r = users.register(b.name, b.password); return json(res, r, r.error ? 400 : 200); }
-      if (p === "/api/login" && req.method === "POST") { const b = await body(req); const r = users.login(b.name, b.password); return json(res, r, r.error ? 401 : 200); }
-      if (p === "/api/logout" && req.method === "POST") { users.logout(token); return json(res, { ok: true }); }
+      if (["/api/register", "/api/login", "/api/logout", "/api/me"].includes(p)) await users.sync();
+      // веднъж на ден (Vercel Cron): ново сглобяване, за да се свалят новите разписания
+      if (p === "/api/cron") {
+        if (process.env.CRON_SECRET && req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) return json(res, { error: "forbidden" }, 401);
+        if (!process.env.DEPLOY_HOOK_URL) return json(res, { ok: false, note: "Няма DEPLOY_HOOK_URL" });
+        const r = await fetch(process.env.DEPLOY_HOOK_URL, { method: "POST" });
+        return json(res, { ok: r.ok });
+      }
+      if (p === "/api/register" && req.method === "POST") { const b = await body(req); const r = users.register(b.name, b.password); await users.pending; return json(res, r, r.error ? 400 : 200); }
+      if (p === "/api/login" && req.method === "POST") { const b = await body(req); const r = users.login(b.name, b.password); await users.pending; return json(res, r, r.error ? 401 : 200); }
+      if (p === "/api/logout" && req.method === "POST") { users.logout(token); await users.pending; return json(res, { ok: true }); }
       if (p === "/api/me" && req.method === "GET") { const w = users.who(token); return w ? json(res, { name: w.name, data: w.user.data }) : json(res, { error: "Не сте влезли." }, 401); }
-      if (p === "/api/me" && req.method === "PUT") { const b = await body(req); const r = users.update(token, b); return json(res, r, r.error ? 401 : 200); }
-      if (p === "/api/me" && req.method === "DELETE") { const r = users.remove(token); return json(res, r, r.error ? 401 : 200); }
+      if (p === "/api/me" && req.method === "PUT") { const b = await body(req); const r = users.update(token, b); await users.pending; return json(res, r, r.error ? 401 : 200); }
+      if (p === "/api/me" && req.method === "DELETE") { const r = users.remove(token); await users.pending; return json(res, r, r.error ? 401 : 200); }
       if (p === "/api/stops") return json(res, stops());
       if (p === "/api/routes") return json(res, routes.map(r => ({ id: r.id, name: r.name, ref: r.ref, kind: r.kind, stops: r.stops.length })));
       if (p.startsWith("/api/route/")) { const r = byId.get(decodeURIComponent(p.slice(11))); return r ? json(res, routePublic(r)) : json(res, { error: "Няма такава линия" }, 404); }

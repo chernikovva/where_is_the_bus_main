@@ -4,13 +4,19 @@
 
 import fs from "node:fs";
 import crypto from "node:crypto";
+import { kv, hasKV } from "./kv.js";
 
 export class Users {
   constructor(file) {
     this.file = file;
     try { this.db = JSON.parse(fs.readFileSync(file, "utf8")); } catch { this.db = { users: {}, sessions: {} }; }
   }
-  save() { try { fs.writeFileSync(this.file, JSON.stringify(this.db)); } catch { /* без запис */ } }
+  // с база (Vercel): преди всяка заявка взимаме последното състояние, след промяна го записваме
+  async sync() { if (hasKV) { try { this.db = (await kv.get("kr:users")) || { users: {}, sessions: {} }; } catch { /* остава в паметта */ } } }
+  save() {
+    if (hasKV) { this.pending = kv.set("kr:users", this.db).catch(() => {}); return; }
+    try { fs.writeFileSync(this.file, JSON.stringify(this.db)); } catch { /* без запис */ }
+  }
 
   static hash(pw, salt) { return crypto.scryptSync(pw, salt, 32).toString("hex"); }
 

@@ -319,7 +319,8 @@ const SKIP = process.env.GTFS_SKIP ? new RegExp(process.env.GTFS_SKIP, "i") : nu
 export class FeedStore {
   constructor(dir, log = console.log) {
     this.dir = dir; this.log = log; this.feeds = new Map(); this.rt = new Map();
-    fs.mkdirSync(dir, { recursive: true });
+    try { fs.mkdirSync(dir, { recursive: true }); } catch { /* само за четене */ }
+    try { this.rt = new Map(Object.entries(JSON.parse(fs.readFileSync(path.join(dir, "index.json"), "utf8")).rt || {})); } catch { /* още няма */ }
     for (const f of fs.readdirSync(dir)) if (f.endsWith(".json") && f !== "index.json") {
       try { const d = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); if (d.v === 3 && !(SKIP && SKIP.test(d.name))) this.feeds.set(d.id, new Feed(d)); } catch (e) { log(`Разписания: файлът ${f} не се чете (${e.message}).`); }
     }
@@ -354,6 +355,7 @@ export class FeedStore {
           this.log(`Разписания: ${have ? "обновено" : "добавено"} „${data.name}“ (${data.trips.length} курса).`);
         } catch (e) { this.log(`Разписания: „${d.name}“ не се обнови (${e.message}).`); }
       }
+      try { fs.writeFileSync(path.join(this.dir, "index.json"), JSON.stringify({ updated: new Date().toISOString(), rt: Object.fromEntries(this.rt) })); } catch { /* */ }
       this.log(`Разписания: проверката приключи. Нови: ${added}, обновени: ${changed}, общо: ${this.feeds.size}.`);
     } catch (e) { this.log(`Разписания: няма връзка с Националната точка за достъп (${e.message}). Ползват се последните запазени.`); }
   }

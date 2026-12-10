@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build:vercel",
+  "outputDirectory": "dist",
+  "rewrites": [{ "source": "/api/(.*)", "destination": "/api" }],
+  "functions": {
+    "api/index.js": { "maxDuration": 300, "includeFiles": "{data-gtfs/**,public/data/**}" }
+  },
+  "crons": [{ "path": "/api/cron", "schedule": "17 3 * * *" }]
+}
