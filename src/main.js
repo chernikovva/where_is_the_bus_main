@@ -77,6 +77,7 @@ const startDark = document.documentElement.dataset.theme === "dark" || settings.
 const map = new maplibregl.Map({ container: "map", style: { version: 8, sources: {}, layers: [{ id: "bg", type: "background", paint: { "background-color": startDark && (settings.map || "auto") === "auto" ? "#3c3f44" : "#eeeeee" } }] }, center: [25.3, 42.75], zoom: 6.3, minZoom: 5, maxZoom: 18.5,
   attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, fadeDuration: 120, renderWorldCopies: false });
 map.touchZoomRotate.disableRotation();
+if (/[?&]test=1/.test(location.search)) window.krMap = map; // само за автоматичните тестове на интерфейса
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
 // неуспешно заредени квадратчета от сателита или релефа: опитваме пак след малко (иначе остават празни петна)
 let retryTimer = null;
@@ -200,6 +201,8 @@ const offHtml = (mode, txt) => `<div class="offm">${modeIcon(mode, 34)}<em>${txt
 // ---------- Откъде / Докъде ----------
 const place = { from: null, to: null };
 let options = [], cur = null, active = 0, es = null, live = null, watchId = null, notifyAt = null, notified = false, alarmOn = false, alarmFired = false;
+// „Качих се“: пътникът помага анонимно с местоположението си, само докато е в автобуса
+let lastPos = null, riding = null;
 const MINE = () => ({ label: L("Моето местоположение", "My location"), sub: L("чрез GPS (не се записва)", "via GPS (never stored)"), icon: "pin", mine: true });
 
 function bindField(which) {
@@ -217,7 +220,7 @@ function bindField(which) {
     for (const r of store.get("kr-recent", []).slice(0, 4)) out.push({ ...r, icon: "recent", sub: L("скорошно", "recent") });
     return out;
   };
-  inp.oninput = () => { clearTimeout(tmr); const q = inp.value.trim(); if (q.length < 2) return render(saved()); tmr = setTimeout(async () => render(await fetch(`/api/search?q=${encodeURIComponent(q)}`).then(r => r.json())), 150); };
+  inp.oninput = () => { clearTimeout(tmr); const q = inp.value.trim(); if (q.length < 2) return render(saved()); tmr = setTimeout(async () => render(await fetch(`/api/search?q=${encodeURIComponent(q)}`).then(r => r.json()).catch(() => [])), 150); };
   inp.onfocus = () => render(inp.value ? [] : saved());
   inp.onblur = () => setTimeout(() => box.classList.add("hidden"), 150);
 }
@@ -255,7 +258,7 @@ map.on("click", async e => {
   if (map.getZoom() < 13.5) { map.flyTo({ center: e.lngLat, zoom: 15.5, padding, duration: 900, essential: true }); return; }
   map.easeTo({ center: e.lngLat, padding, duration: 450 });
   clickPop = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 8, maxWidth: "260px" }).setLngLat(e.lngLat).setDOMContent(el).addTo(map);
-  const { label } = await fetch(`/api/nearest?lat=${lat}&lon=${lng}`).then(r => r.json());
+  const { label } = await fetch(`/api/nearest?lat=${lat}&lon=${lng}`).then(r => r.json()).catch(() => ({ label: `${lat.toFixed(5)}, ${lng.toFixed(5)}` }));
   el.querySelector("small").textContent = label;
   el.querySelectorAll("button").forEach(b => b.onclick = ev => { ev.stopPropagation(); clickPop?.remove(); clickPop = null; choose(b.dataset.w, { label, lat: +lat.toFixed(5), lon: +lng.toFixed(5) }); });
 });
@@ -418,7 +421,7 @@ async function search() {
   $("content").innerHTML = `<div class="loading"><span class="spin"></span> ${L("Търсене на маршрут…", "Finding a route…")}</div>`;
   const q = p => `${p.lat.toFixed(5)},${p.lon.toFixed(5)},400`;
   const tq = (when.mode === "now" ? "" : `&at=${when.at}&mode=${when.mode}`) + (prefs().size ? `&pref=${[...prefs()].join(",")}` : "");
-  options = await fetch(`/api/plan?from=${q(place.from)}&to=${q(place.to)}&fl=${encodeURIComponent(place.from.label)}&tl=${encodeURIComponent(place.to.label)}${tq}`).then(r => r.json());
+  options = await fetch(`/api/plan?from=${q(place.from)}&to=${q(place.to)}&fl=${encodeURIComponent(place.from.label)}&tl=${encodeURIComponent(place.to.label)}${tq}`).then(r => r.json()).catch(() => ({ error: L("Няма връзка със сървъра. Проверете интернета и опитайте пак.", "No connection to the server. Check your internet and try again.") }));
   history.replaceState(null, "", `#${encodeURIComponent(JSON.stringify([place.from, place.to]))}`);
   if (options.error) return ($("content").innerHTML = `<div class="note">${esc(options.error)}</div>`);
   fixWalks(options);
@@ -492,7 +495,7 @@ function openTrip(o) {
   if ("geolocation" in navigator && watchId == null) watchId = navigator.geolocation.watchPosition(onPos, () => {}, { enableHighAccuracy: true, maximumAge: 15000 });
 }
 function stopTrip() {
-  alarmOn = false; alarmFired = false;
+  alarmOn = false; alarmFired = false; if (riding) { clearInterval(riding.timer); riding = null; }
   cur = null; active = -1; removeBus(); clearTrip(); if (meMarker) { meMarker.remove(); meMarker = null; }
   if (es) es.close(); es = null; live = null;
   if (watchId != null) navigator.geolocation.clearWatch(watchId); watchId = null;
@@ -500,6 +503,7 @@ function stopTrip() {
 }
 function onPos(p) {
   const { latitude: lat, longitude: lon } = p.coords;
+  lastPos = { lat, lon, acc: p.coords.accuracy, t: Date.now() };
   if (!meMarker) meMarker = new maplibregl.Marker({ element: marker("", "me-dot") }).setLngLat([lon, lat]).addTo(map);
   else meMarker.setLngLat([lon, lat]);
   if (!cur || active < 0) return;
@@ -510,6 +514,29 @@ function onPos(p) {
   if (alarmOn && !alarmFired && d < near && d >= 150) { alarmFired = true; wakeUp(l); }
   if (d < 150) nextLeg(true);
 }
+// ---------- Качих се: анонимни точки към алгоритъма ----------
+function rideText() {
+  const r = riding?.res;
+  if (!r) return L("Свързване… изпращаме първите анонимни точки.", "Connecting… sending the first anonymous points.");
+  if (r.rejected) return L(`Точката не е приета (${r.rejected}). Опитваме отново.`, `Point not accepted (${r.rejected}). Retrying.`);
+  if (!r.group) return L("Търсим линията по пътя ти…", "Finding your line from your path…");
+  const kind = r.kind === "bus" ? L("Автобусът е потвърден", "Bus confirmed") : r.kind === "notbus" ? L("Не прилича на автобус (подминава спирки)", "Does not look like a bus (skips stops)") : L("Проверява се дали е автобус…", "Checking if it is a bus…");
+  return `<b>${kind}</b> · ${L(`${r.phones} телефона в групата`, `${r.phones} phones in the group`)} · ${L("увереност", "confidence")} ${r.confidence}%${r.speedKmh ? ` · ${r.speedKmh} ${L("км/ч", "km/h")}` : ""}<br><small>${L("Анонимен номер, сменя се при всяко пътуване. Не се свързва с профила ти.", "Anonymous ID, new for every trip. Never linked to your profile.")}</small>`;
+}
+function startRiding(l) {
+  if (!("geolocation" in navigator) || !window.isSecureContext) return toast(L("За това е нужен GPS и защитена връзка (https).", "This needs GPS and a secure (https) connection."));
+  riding = { device: Math.random().toString(36).slice(2, 12), line: l.route, res: null };
+  if (watchId == null) watchId = navigator.geolocation.watchPosition(onPos, () => {}, { enableHighAccuracy: true, maximumAge: 5000 });
+  const send = async () => {
+    if (!riding || !lastPos || Date.now() - lastPos.t > 30000) return;
+    try { riding.res = await fetch("/api/ping", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ device: riding.device, lat: lastPos.lat, lon: lastPos.lon, acc: lastPos.acc, line: riding.line }) }).then(r => r.json()); } catch { /* без връзка */ }
+    const st = $("rideStat"); if (st) st.innerHTML = rideText();
+  };
+  riding.timer = setInterval(send, 5000); send();
+  renderTrip();
+}
+function stopRiding() { if (riding) clearInterval(riding.timer); riding = null; if (cur) renderTrip(); }
+
 // будилникът: вибрация, звук и голямо съобщение на екрана
 function wakeUp(l) {
   try { navigator.vibrate?.([500, 200, 500, 200, 900]); } catch { /* */ }
@@ -525,7 +552,7 @@ function wakeUp(l) {
   document.body.appendChild(w);
 }
 function nextLeg(auto = false) {
-  alarmFired = false;
+  alarmFired = false; if (riding) { clearInterval(riding.timer); riding = null; }
   setTimeout(pushShare, 50);
   const t = transitIdx(cur);
   const i = t.indexOf(active);
@@ -548,9 +575,10 @@ function renderTrip() {
       html += step(modeIcon(modeOf(l), 34), `
         <div class="leg-name">${l.ref && l.type !== "train" ? `<em style="background:${MODES[modeOf(l)].color}">${esc(l.ref)}</em>` : ""}<b>${esc(name)}</b>${done ? ` <span class="done">✓ ${L("взет", "done")}</span>` : ""}</div>
         <div class="hint">${l.type === "train" ? (l.timetable ? L("БДЖ · по разписание", "BDZ · scheduled") : L("влак (БДЖ) · няма влак в следващите 24 ч по разписание", "train (BDZ) · no scheduled train in the next 24 h")) : esc(kindName(l.kind))}${l.network ? " · " + esc(l.network) : ""}</div>
+        ${l.type === "ride" && /извънградска|международна/.test(l.kind || "") ? `<div class="prov small">${uiIcon("village", 18)} ${l.schedule ? L("Междуградска линия с официално разписание. Пътниците в автобуса могат да покажат дали закъснява.", "Intercity line with an official timetable. Passengers on board can show if it is late.") : L("Междуградска линия без разписание в интернет. Ако си в автобуса, натисни „Качих се“: така хората по спирките ще видят кога идва.", "Intercity line with no timetable online. If you are on board, press “I'm on board”: people at the stops will see when it is coming.")}</div>` : ""}
         ${l.type === "train" && l.timetable ? trainBoard(l.timetable) : ""}${l.type === "ride" && l.schedule && !isActive ? busBoard(l.schedule) : ""}${l.type === "ride" && prefs().has("access") ? `<div class="hint">${l.schedule?.access === "yes" ? L("♿ курс с достъп за инвалидна количка", "♿ wheelchair accessible trip") : L("Няма данни дали превозното средство е достъпно за количка.", "No data on wheelchair access for this vehicle.")}</div>` : ""}
         ${isActive ? `<div class="livebox" id="livebox">${l.type === "train" ? trainLive(l) : `<span class="spin"></span> ${L("Търсене на автобуса на живо…", "Looking for the vehicle live…")}`}</div>
-          <div class="row">${transitIdx(o).length > 1 && active !== transitIdx(o).slice(-1)[0] ? `<button class="btn" id="nextBtn">${L("Слязох, следващото →", "Got off, next →")}</button>` : `<button class="btn" id="nextBtn">${L("Пристигнах ✓", "Arrived ✓")}</button>`}<button class="btn ghost${alarmOn ? " on" : ""}" id="alarmBtn" title="${L("Телефонът вибрира и звъни, когато наближите спирката за слизане", "The phone vibrates and rings when you get close to your stop")}">${uiIcon("bell", 18, alarmOn ? "#d62828" : undefined)} ${alarmOn ? L("Ще те събудя", "Alarm on") : L("Събуди ме преди слизане", "Wake me before my stop")}</button>${l.type === "ride" && "Notification" in window ? `<button class="btn ghost" id="notifyBtn">${uiIcon("bell", 18)} ${L("3 мин преди", "3 min before")}</button>` : ""}</div>` : ""}
+          <div class="row">${transitIdx(o).length > 1 && active !== transitIdx(o).slice(-1)[0] ? `<button class="btn" id="nextBtn">${L("Слязох, следващото →", "Got off, next →")}</button>` : `<button class="btn" id="nextBtn">${L("Пристигнах ✓", "Arrived ✓")}</button>`}${l.type === "ride" && when.mode === "now" ? `<button class="btn ghost${riding ? " on" : ""}" id="rideBtn" title="${L("Телефонът ти изпраща анонимни точки, докато си в автобуса. Така другите виждат къде е автобусът.", "Your phone sends anonymous points while you are on board, so others can see where the bus is.")}">${uiIcon("phone", 18, riding ? "#1f7a3a" : undefined)} ${riding ? L("Споделяш анонимно · спри", "Sharing anonymously · stop") : L("Качих се · помогни на другите", "I'm on board · help others")}</button>` : ""}<button class="btn ghost${alarmOn ? " on" : ""}" id="alarmBtn" title="${L("Телефонът вибрира и звъни, когато наближите спирката за слизане", "The phone vibrates and rings when you get close to your stop")}">${uiIcon("bell", 18, alarmOn ? "#d62828" : undefined)} ${alarmOn ? L("Ще те събудя", "Alarm on") : L("Събуди ме преди слизане", "Wake me before my stop")}</button>${l.type === "ride" && "Notification" in window ? `<button class="btn ghost" id="notifyBtn">${uiIcon("bell", 18)} ${L("3 мин преди", "3 min before")}</button>` : ""}</div>` : ""}
         <div class="leg-meta">${L("Качване", "Board")}: <b>${esc(l.board.name)}</b> · ${L("Слизане", "Get off")}: <b>${esc(l.alight.name)}</b><br>${l.stops} ${l.stops === 1 ? L("спирка", "stop") : L("спирки", "stops")} · ${l.km} ${L("км", "km")} · ${fmtMin(l.mins)}</div>
         <details><summary>${L("Спирки", "Stops")}</summary><ol>${l.stopList.map(s => `<li>${esc(s)}</li>`).join("")}</ol></details>`, `ride${isActive ? " active" : ""}${done ? " done" : ""}`);
     }
@@ -560,6 +588,8 @@ function renderTrip() {
   $("content").innerHTML = html;
   $("back").onclick = () => { stopTrip(); search(); };
   const nb = $("nextBtn"); if (nb) nb.onclick = () => nextLeg();
+  const rb = $("rideBtn"); if (rb) rb.onclick = () => riding ? stopRiding() : startRiding(cur.legs[active]);
+  if (riding && $("livebox")) $("livebox").insertAdjacentHTML("afterend", `<div class="ridestat" id="rideStat">${rideText()}</div>`);
   const ab = $("alarmBtn"); if (ab) ab.onclick = async () => {
     alarmOn = !alarmOn; alarmFired = false;
     if (alarmOn) { try { if ("Notification" in window && Notification.permission === "default") await Notification.requestPermission(); } catch { /* */ } toast(L("Ще вибрирам и звъня, когато наближиш спирката за слизане. Остави екрана включен.", "I will vibrate and ring when you get close to your stop. Keep the screen on.")); }
@@ -623,7 +653,7 @@ function renderLive(l) {
     box.className = "livebox ok";
     box.innerHTML = `${demo}<div class="big">${first.mins <= 0 ? L("Идва сега", "Arriving now") : L(`след ${first.mins} мин`, `in ${first.mins} min`)}</div>
       <div>${L("до", "to")} „${esc(l.board.name)}“ ${L("около", "around")} ${first.eta}${first.stopsAway ? ` · ${first.stopsAway} ${first.stopsAway === 1 ? L("спирка преди вас", "stop away") : L("спирки преди вас", "stops away")}` : ""} · ${first.km} ${L("км", "km")}</div>
-      ${crowd(first.phones, l.kind)}
+      ${crowd(first.phones, l.kind)}${first.confidence ? `<div class="conf"><span style="width:${first.confidence}%"></span></div><small>${L("Увереност, че това е автобусът", "Confidence that this is the bus")}: ${first.confidence}%${first.real ? " · " + L("с истински телефони", "with real phones") : ""}</small><br>` : ""}
       <small>${uiIcon("phone", 16)} ${L(`изчислено от ${first.phones} анонимни телефона в автобуса`, `calculated from ${first.phones} anonymous phones on board`)}</small>`;
     if (notifyAt != null && !notified && first.mins <= notifyAt) { notified = true; try { new Notification(L("Автобусът идва", "Your vehicle is coming"), { body: L(`${shortName(l.name)}: след ${first.mins} мин на „${l.board.name}“`, `${shortName(l.name)}: in ${first.mins} min at „${l.board.name}“`) }); } catch { /* */ } }
   } else if (a && a.schedule) {
@@ -698,13 +728,13 @@ function openProfile(focus) {
   $("pPhone").onclick = () => { closeProfile(); modal(L("tplPhone", "tplPhoneEn")); };
   $("pInfo").onclick = () => { closeProfile(); modal(L("tplInfo", "tplInfoEn")); };
   if (!me) {
-    const go = async path => { const r = await call(path, "POST", { name: $("pName").value, password: $("pPass").value }); if (r.error) return ($("pErr").textContent = r.error); token = r.token; store.set("kr-token", token); me = { name: r.name, data: r.data }; if (me.data.settings?.theme) { settings = { ...settings, ...me.data.settings }; applySettings(); } else saveSettings(); updateAvatar(); renderQuick(); openProfile(); };
+    const go = async path => { const r = await call(path, "POST", { name: $("pName").value, password: $("pPass").value }); if (r.error) return ($("pErr").textContent = r.error); token = r.token; store.set("kr-token", token); me = { name: r.name, data: r.data }; if (me.data.settings?.theme) { settings = { ...settings, ...me.data.settings }; applySettings(); } else saveSettings(); updateAvatar(); renderQuick(); openProfile(); refreshView(); };
     $("pLogin").onclick = () => go("/api/login"); $("pReg").onclick = () => go("/api/register");
     $("pPass").onkeydown = e => { if (e.key === "Enter") go("/api/login"); };
     return;
   }
-  $("pOut").onclick = async () => { await call("/api/logout", "POST"); token = null; me = null; store.set("kr-token", null); updateAvatar(); renderQuick(); openProfile(); };
-  $("pDel").onclick = async () => { if (!confirm(L("Да изтрия ли профила и всичко запазено в него?", "Delete your profile and everything saved in it?"))) return; await call("/api/me", "DELETE"); token = null; me = null; store.set("kr-token", null); updateAvatar(); renderQuick(); openProfile(); };
+  $("pOut").onclick = async () => { await call("/api/logout", "POST"); token = null; me = null; store.set("kr-token", null); updateAvatar(); renderQuick(); openProfile(); refreshView(); };
+  $("pDel").onclick = async () => { if (!confirm(L("Да изтрия ли профила и всичко запазено в него?", "Delete your profile and everything saved in it?"))) return; await call("/api/me", "DELETE"); token = null; me = null; store.set("kr-token", null); updateAvatar(); renderQuick(); openProfile(); refreshView(); };
   $("profile").querySelectorAll("[data-set]").forEach(b => b.onclick = async () => {
     const src = place.to || place.from;
     if (!src) return toast(L("Първо изберете място в „Откъде“ или „Докъде“, или щракнете на картата.", "First choose a place in From or To, or click on the map."));
@@ -731,6 +761,8 @@ function applyLang() {
   renderQuick(); renderWhen();
   if (cur) renderTrip(); else if (options.length && place.from && place.to) search(); else welcome();
 }
+// след вход/изход: бутоните „Запази“ се показват или скриват веднага
+function refreshView() { if (cur) renderTrip(); else if (options.length && place.from && place.to) search(); }
 function closeProfile() { $("profile").classList.add("hidden"); map.triggerRepaint(); }
 function updateAvatar() { if (me) $("avatar").textContent = me.name[0].toUpperCase(); else $("avatar").innerHTML = uiIcon("user", 30); $("avatar").classList.toggle("in", !!me); }
 $("avatar").onclick = () => $("profile").classList.contains("hidden") ? openProfile() : closeProfile();
@@ -749,6 +781,10 @@ function welcome() {
     <h2>${L("Накъде днес?", "Where to today?")}</h2>
     <p>${L("Напиши откъде тръгваш и накъде отиваш, или просто цъкни на картата.", "Type where you start and where you're going, or just tap the map.")}</p>
     <p class="hint">${L("Автобуси, трамваи, метро и влакове в цяла България. Виждаш само автобуса, който ти трябва сега, и кога идва.", "Buses, trams, metro and trains across Bulgaria. You only see the bus you need right now, and when it comes.")}</p>
+    <div class="prov">
+      <b>${uiIcon("village", 22)} ${L("Направено и за селата и малките градове", "Made for villages and small towns too")}</b>
+      <p>${L("Междуградският автобус минава рядко, а разписанието му почти никога го няма в интернет. Ако го изпуснеш, чакаш час или два на спирка без табло. Тук пътниците в автобуса сами показват къде е той, без GPS в автобуса и без разходи за общината.", "The intercity bus runs rarely and its timetable is almost never online. Miss it and you wait an hour or two at a stop with no board. Here the passengers on board show where it is, with no GPS in the bus and no cost for the municipality.")}</p>
+    </div>
   </div>`;
 }
 

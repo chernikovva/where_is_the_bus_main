@@ -1,6 +1,6 @@
 {
   "name": "kade-e-reysat",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Къде е рейсът? Автобусите без GPS стават видими чрез телефоните на пътниците. Демо за НОИТ.",
   "type": "module",
@@ -10,7 +10,9 @@
     "build": "vite build",
     "start": "node server/server.js",
     "test": "vitest run",
-    "build:vercel": "node tools/fetch-gtfs.js && vite build"
+    "build:vercel": "node tools/fetch-gtfs.js && vite build",
+    "test:ui": "node tests/ui/ui-check.mjs",
+    "simulate": "node tools/simulate-phones.js"
   },
   "dependencies": {
     "leaflet": "^1.9.4",

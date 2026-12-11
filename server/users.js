@@ -10,9 +10,17 @@ export class Users {
   constructor(file) {
     this.file = file;
     try { this.db = JSON.parse(fs.readFileSync(file, "utf8")); } catch { this.db = { users: {}, sessions: {} }; }
+    this.seed();
   }
   // с база (Vercel): преди всяка заявка взимаме последното състояние, след промяна го записваме
-  async sync() { if (hasKV) { try { this.db = (await kv.get("kr:users")) || { users: {}, sessions: {} }; } catch { /* остава в паметта */ } } }
+  async sync() { if (hasKV) { try { this.db = (await kv.get("kr:users")) || { users: {}, sessions: {} }; } catch { /* остава в паметта */ } } this.seed(); }
+  // тестов профил за журито (регламентът изисква тестови акаунти): име test, парола от TEST_PASSWORD
+  seed() {
+    if (this.db.users.test) return;
+    const salt = crypto.randomBytes(16).toString("hex");
+    this.db.users.test = { salt, hash: Users.hash(process.env.TEST_PASSWORD || "noit2027", salt), created: Date.now(), test: true, data: { places: {}, routes: [], settings: {} } };
+    this.save();
+  }
   save() {
     if (hasKV) { this.pending = kv.set("kr:users", this.db).catch(() => {}); return; }
     try { fs.writeFileSync(this.file, JSON.stringify(this.db)); } catch { /* без запис */ }
@@ -64,6 +72,7 @@ export class Users {
   remove(token) {
     const w = this.who(token);
     if (!w) return { error: "Не сте влезли." };
+    if (w.user.test) return { error: "Тестовият профил не може да се изтрие." };
     delete this.db.users[w.name];
     for (const [t, s] of Object.entries(this.db.sessions)) if (s.name === w.name) delete this.db.sessions[t];
     this.save();

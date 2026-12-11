@@ -10,12 +10,26 @@
 // 5. Автобусът се свързва с курс от разписанието и се изчислява закъснението.
 // 6. Прогнозата за всяка следваща спирка използва разписанието и текущото темпо на автобуса.
 // 7. Поверителност: анонимни идентификатори, точките се изтриват след края на курса.
+//
+// Версия 2 (по-устойчива на истински GPS):
+//  а) Филтър на точките: отхвърля точки с лоша точност (над 100 м), повторени или стари точки
+//     и „скокове“, които биха означавали над 160 км/ч.
+//  б) Посока: двете посоки на една линия минават по едни и същи улици. За всяка кандидат-линия
+//     се води точкова сметка: отклонение от трасето + наказание, ако телефонът „върви назад“ по нея.
+//     Печели линията с най-малка сметка, затова след 2–3 точки се избира правилната посока.
+//  в) Кръгови линии: проекцията се търси само напред от последното място на телефона.
+//  г) Скорост: устойчива оценка на Тейл–Сен (медиана на наклоните между всички двойки точки
+//     в последните 30 секунди), която не се влияе от единична грешна точка, но бързо „усеща“ спиране.
+//  д) Увереност (0–100%) за всяка група: колко телефона, колко спирки, колко време заедно.
+//  е) Общи отсечки: когато няколко линии минават по една улица, телефонът „се присъединява“
+//     към линията, по която наблизо вече има група телефони (стадно правило).
 
-import { toXY, toLonLat, project, pointAt, clock } from "./geo.js";
+import { toXY, toLonLat, project, projectForward, pointAt, clock } from "./geo.js";
 
 export const PARAMS = {
   maxOffsetM: 70, joinDistM: 160, joinSpeedDiff: 4, confirmHits: 3, dropMisses: 3,
-  stopRadiusM: 70, stopSpeed: 1.8, vehicleTimeoutS: 120, lateMin: 5, cell: 5000
+  stopRadiusM: 70, stopSpeed: 1.8, vehicleTimeoutS: 120, lateMin: 5, cell: 5000,
+  maxAccM: 100, maxSpeedMS: 45, windowS: 30, maxPings: 5, backPenalty: 1.5, switchMargin: 0.6
 };
 
 export class Tracker {
@@ -56,13 +70,21 @@ export class Tracker {
   }
 
   // ---------- 1 и 2: приемане на точка ----------
+  // връща причината, ако точката е отхвърлена (за тестове и за отговора към телефона)
   ingest(ping) {
     this.pointsIn++;
+    if (!Number.isFinite(ping.lat) || !Number.isFinite(ping.lon) || Math.abs(ping.lat) > 90 || Math.abs(ping.lon) > 180) return this.reject("координати");
+    if (ping.acc != null && ping.acc > PARAMS.maxAccM) return this.reject("точност");
     const p = toXY(ping.lon, ping.lat);
     let d = this.devices.get(ping.device);
     if (!d) {
-      d = { id: ping.device, line: null, pings: [], along: 0, speed: 0, offRoute: false, lastT: 0, vehicle: null, misfit: 0, real: !!ping.real };
+      d = { id: ping.device, line: null, pings: [], along: 0, speed: 0, offRoute: false, lastT: 0, vehicle: null, misfit: 0, real: !!ping.real, score: new Map(), lineAlong: new Map() };
       this.devices.set(ping.device, d);
+    }
+    if (d.lastT && ping.t <= d.lastT) return this.reject("стара точка");
+    if (d.xy && d.lastT) {
+      const v = Math.hypot(p[0] - d.xy[0], p[1] - d.xy[1]) / (ping.t - d.lastT);
+      if (v > PARAMS.maxSpeedMS) return this.reject("скок");
     }
     d.lastT = ping.t;
     d.xy = p;
@@ -73,31 +95,66 @@ export class Tracker {
       const C = PARAMS.cell;
       cands = [...(this.grid.get(`${Math.floor(p[0] / C)}|${Math.floor(p[1] / C)}`) || [])];
     }
-    let best = null;
+    const seen = new Map();
     for (const lid of cands) {
       const l = this.lines.get(lid);
       if (p[0] < l.bbox[0] || p[0] > l.bbox[2] || p[1] < l.bbox[1] || p[1] > l.bbox[3]) continue;
-      const pr = project(l.pts, l.cum, p);
-      if (pr.offset <= PARAMS.maxOffsetM && (!best || pr.offset < best.pr.offset || lid === d.line)) best = { lid, pr };
-      if (lid === d.line && pr.offset <= PARAMS.maxOffsetM) { best = { lid, pr }; break; }
+      const last = d.lineAlong.get(lid);
+      // само напред от последното място (кръгови линии), с малък толеранс за грешка на GPS
+      let pr = last != null ? projectForward(l.pts, l.cum, p, Math.max(0, last - 120)) : project(l.pts, l.cum, p);
+      // „назад“ по линията, но същото място се среща и по-напред (кръгова линия, връщане по същата улица):
+      // тогава телефонът всъщност е на по-късната част от трасето
+      if (last != null && pr.along < last - 30) {
+        const ahead = projectForward(l.pts, l.cum, p, last + 10);
+        if (ahead.offset < 45) pr = ahead;
+      }
+      if (pr.offset > PARAMS.maxOffsetM) continue;
+      const back = last != null && pr.along < last - 30 ? PARAMS.backPenalty : 0;
+      const sc = 0.6 * (d.score.get(lid) ?? 0.5) + pr.offset / PARAMS.maxOffsetM + back;
+      // общи отсечки: няколко линии минават по една улица. Ако по някоя от тях наблизо вече има група
+      // телефони, които се движат заедно, телефонът най-вероятно е в същото превозно средство.
+      let herd = 0;
+      if (!ping.line) for (const v of this.vehicles.get(lid) || []) {
+        if (v.arrived || v.kind === "notbus" || Math.abs(v.along - pr.along) > PARAMS.joinDistM) continue;
+        const others = [...v.members.keys()].filter(id => id !== d.id).length;
+        herd = Math.max(herd, 0.4 * Math.min(others, 4));
+      }
+      seen.set(lid, { pr, sc, rank: sc - herd });
     }
-    if (!best) {
+    // сметките на линиите, които вече не са наблизо, се забравят
+    for (const lid of [...d.score.keys()]) if (!seen.has(lid)) { d.score.delete(lid); d.lineAlong.delete(lid); }
+    for (const [lid, x] of seen) { d.score.set(lid, x.sc); d.lineAlong.set(lid, x.pr.along); }
+    if (!seen.size) {
       if (!d.offRoute && d.line) this.addLog(ping.t, `Телефон ${d.id} е далеч от линията. Точките му се игнорират.`, "warn", d.line);
       d.offRoute = true; d.pings = [];
-      return;
+      return "извън линия";
     }
     d.offRoute = false;
-    if (best.lid !== d.line) {
-      // смяна на линия само при постоянно несъответствие (иначе общите отсечки объркват)
-      if (d.line && ++d.misfit < 2 && !ping.line) return;
-      d.line = best.lid; d.pings = []; d.misfit = 0;
+    let bestId = null;
+    for (const [lid, x] of seen) if (!bestId || x.rank < seen.get(bestId).rank || (x.rank === seen.get(bestId).rank && lid < bestId)) bestId = lid;
+    // остава на текущата линия, ако не е явно по-лоша (общите отсечки иначе объркват)
+    if (d.line && seen.has(d.line) && seen.get(d.line).rank <= seen.get(bestId).rank + PARAMS.switchMargin) bestId = d.line;
+    if (bestId !== d.line) {
+      d.line = bestId; d.pings = [];
       if (d.vehicle) { d.vehicle.members.delete(d.id); d.vehicle = null; }
     }
-    d.misfit = 0;
-    d.pings.push({ t: ping.t, along: best.pr.along });
-    if (d.pings.length > 3) d.pings.shift();
-    d.along = best.pr.along;
-    d.speed = slope(d.pings);
+    const pr = seen.get(bestId).pr;
+    d.pings.push({ t: ping.t, along: pr.along });
+    d.pings = d.pings.filter(x => ping.t - x.t <= PARAMS.windowS).slice(-PARAMS.maxPings);
+    d.along = pr.along;
+    d.speed = theilSen(d.pings);
+    return null;
+  }
+  reject(why) { this.rejected = (this.rejected || 0) + 1; return why; }
+
+  // увереност, че групата е истински автобус (0–100)
+  confidence(v, t) {
+    if (v.kind === "notbus") return 5;
+    const conf = [...v.members.values()].filter(m => m.confirmed).length;
+    const mins = Math.max(0, (t - v.createdT) / 60);
+    const x = 0.9 * conf + 0.6 * v.stopsServed.size + 0.15 * Math.min(mins, 20) - 0.5 * v.skipped.size;
+    // докато не е потвърдено, че спира на спирките, увереността е най-много 60%
+    return Math.max(5, Math.min(v.kind === "bus" ? 99 : 60, Math.round(100 * (1 - Math.exp(-x / 2.2)))));
   }
 
   // ---------- 3, 4, 5: групиране ----------
@@ -309,7 +366,8 @@ export class Tracker {
   onArrived(l, v, t) {
     v.arrived = true;
     const dep = v.trip != null ? l.departures[v.trip] : null;
-    if (dep == null) return;
+    // точките се трият при пристигане винаги, дори когато курсът няма разписание
+    if (dep == null) { this.addLog(t, `${l.name}: автобусът (група #${v.id}) стигна последната спирка. Точките са изтрити.`, "ok", l.id); return this.deleteTripData(v); }
     const sched = dep + l.stops[l.stops.length - 1].offset;
     const delayMin = Math.round((t - sched) / 60);
     const st = this.stats.get(l.id);
@@ -352,7 +410,7 @@ export class Tracker {
           const p = this.predict(l, v, t).find(r => !r.passed);
           if (p) next = { name: l.stops[p.idx].name, eta: clock(p.eta), mins: Math.max(0, Math.round((p.eta - t) / 60)) };
         }
-        out.push({ id: v.id, line: lid, lat: +lat.toFixed(5), lon: +lon.toFixed(5), kind: v.kind, phones: conf, total: v.members.size,
+        out.push({ id: v.id, line: lid, lat: +lat.toFixed(5), lon: +lon.toFixed(5), kind: v.kind, phones: conf, total: v.members.size, confidence: this.confidence(v, t), real: [...v.members.keys()].some(id => this.devices.get(id)?.real),
           delay: v.delay == null ? null : Math.round(v.delay / 60), dep: v.trip != null ? clock(l.departures[v.trip]) : null,
           next, arrived: v.arrived, speed: Math.round(Math.max(0, v.speed) * 3.6) });
       }
@@ -399,7 +457,7 @@ export class Tracker {
       if (!p || p.passed || !p.eta) continue;
       const conf = [...v.members.values()].filter(m => m.confirmed).length;
       const stopsAway = l.stops.filter(s => s.along > v.along + PARAMS.stopRadiusM && s.idx < stopIdx).length;
-      out.push({ vehicle: v.id, mins: Math.max(0, Math.round((p.eta - t) / 60)), eta: clock(p.eta), phones: conf, stopsAway,
+      out.push({ vehicle: v.id, mins: Math.max(0, Math.round((p.eta - t) / 60)), eta: clock(p.eta), phones: conf, stopsAway, confidence: this.confidence(v, t), real: [...v.members.keys()].some(id => this.devices.get(id)?.real),
         km: +((stop.along - v.along) / 1000).toFixed(1) });
     }
     return out.sort((a, b) => a.mins - b.mins);
@@ -417,6 +475,18 @@ export class Tracker {
       stops: l.stops.map((s, i) => ({ name: s.name, frac: s.along / l.total, offsetMin: Math.round(s.offset / 60), avgDelay: st.stopDelay[i].n ? +(st.stopDelay[i].sum / st.stopDelay[i].n).toFixed(1) : null })),
       buses, today: { trips: st.trips, late: st.late, avgDelay: st.trips ? +(st.sumDelay / st.trips).toFixed(1) : null } };
   }
+}
+
+// Тейл–Сен: медиана на наклоните между всички двойки точки (устойчиво на единични грешки)
+export function theilSen(p) {
+  if (p.length < 2) return 0;
+  if (p.length === 2) return slope(p);
+  const k = [];
+  for (let i = 0; i < p.length; i++) for (let j = i + 1; j < p.length; j++) if (p[j].t > p[i].t) k.push((p[j].along - p[i].along) / (p[j].t - p[i].t));
+  if (!k.length) return 0;
+  k.sort((a, b) => a - b);
+  const m = k.length >> 1;
+  return k.length % 2 ? k[m] : (k[m - 1] + k[m]) / 2;
 }
 
 function slope(p) {

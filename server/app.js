@@ -83,8 +83,11 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
       const firstWalk = o.legs.slice(0, Math.max(0, firstIdx)).reduce((a, l) => a + l.mins * 60, 0);
       if (o.firstDep != null) { o.leave = hm(o.firstDep - firstWalk - 60); o.mins = Math.round((t - (o.firstDep - firstWalk - 60)) / 60); }
     }
-    const best = Math.min(...options.map(o => o.mins));
-    return options.filter(o => o.mins <= best * 1.5 + 30).sort((a, b) => a.mins - b.mins);
+    // подредба по време, но участъците „без обществен транспорт“ (такси) се наказват: 4 мин на км,
+    // за да не изпреварват истинската линия само защото с такси е по-бързо
+    const key = o => o.mins + (o.gapKm || 0) * 4;
+    const best = Math.min(...options.map(key));
+    return options.filter(o => key(o) <= best * 1.5 + 30).sort((a, b) => key(a) - key(b));
   }
   // истинските превозни средства от официалните данни в реално време (където ги има) за следващите курсове
   function official(sc) {
@@ -193,6 +196,30 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
   }
 
   // ---------- На живо ----------
+  // точки от истински телефони: при няколко сървъра (Vercel) се споделят през базата,
+  // за да вижда всеки сървър всички телефони в един автобус
+  const pingRate = new Map(), ownPings = new Set(), authRate = new Map();
+  let lastPull = Date.now() - 120000, pulling = null;
+  async function pullPings() {
+    if (!hasKV) return;
+    if (pulling) return pulling;
+    pulling = (async () => {
+      try {
+        const list = await kv.zrangeAfter("kr:pings", lastPull);
+        const now = Date.now();
+        const items = (list || []).filter(m => !ownPings.has(m)).map(m => { try { return JSON.parse(m); } catch { return null; } }).filter(Boolean).sort((a, b) => a.ms - b.ms);
+        for (const x of items) {
+          if (x.line && byId.has(x.line)) watch([x.line]);
+          tracker.ingest({ device: x.d, t: sim.t - (now - x.ms) / 1000, lat: x.lat, lon: x.lon, acc: x.acc, line: x.line, real: true });
+          lastPull = Math.max(lastPull, x.ms);
+        }
+        if (ownPings.size > 5000) ownPings.clear();
+        if (Math.random() < 0.05) kv.ztrim("kr:pings", now - 15 * 60000).catch(() => {});
+      } catch { /* без база */ }
+      finally { pulling = null; }
+    })();
+    return pulling;
+  }
   const shares = new Map(); // споделени пътувания (само в паметта, изтичат след 8 часа)
   const clients = new Set();   // { res, ids:Set, board:[{route, idx}] }
   function livePayload(c) {
@@ -213,6 +240,7 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
       const now = Date.now();
       const dt = Math.round((now - last) / 1000 * state.speed);
       if (dt > 0) { last = now; advance(Math.min(dt, 120)); }
+      if (clients.size && hasKV && Date.now() % 3000 < 1000) pullPings();
       for (const c of clients) {
         if (Date.now() - c.lastWatch > 60000) { watch(c.ids); c.lastWatch = Date.now(); }
         c.res.write(`data: ${JSON.stringify(livePayload(c))}\n\n`);
@@ -347,6 +375,13 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
       }
       // ---------- профили ----------
       const token = (req.headers.authorization || "").replace(/^Bearer /, "");
+      // защита от налучкване на пароли: до 10 опита за вход/регистрация на минута от един адрес
+      if ((p === "/api/login" || p === "/api/register") && req.method === "POST") {
+        const ip = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "?").split(",")[0].trim();
+        const now = Date.now(), arr = (authRate.get(ip) || []).filter(x => now - x < 60000);
+        if (arr.length >= 10) return json(res, { error: "Твърде много опити. Опитайте отново след минута." }, 429);
+        arr.push(now); authRate.set(ip, arr);
+      }
       if (["/api/register", "/api/login", "/api/logout", "/api/me"].includes(p)) await users.sync();
       // веднъж на ден (Vercel Cron): ново сглобяване, за да се свалят новите разписания
       if (p === "/api/cron") {
@@ -378,17 +413,27 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
       if (p === "/api/ping" && req.method === "POST") {
         const b = await body(req);
         if (typeof b.lat !== "number" || typeof b.lon !== "number" || !b.device) return json(res, { error: "Липсват координати" }, 400);
-        if (b.line && byId.has(b.line)) watch([b.line]);
-        const ping = { device: "r-" + String(b.device).slice(0, 12), t: sim.t, lat: b.lat, lon: b.lon, line: b.line, real: !!b.real };
-        tracker.ingest(ping);
-        const d = tracker.devices.get(ping.device);
+        const device = "r-" + String(b.device).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 16);
+        // най-много една точка на 1,5 секунди от едно устройство
+        const lastP = pingRate.get(device) || 0;
+        if (Date.now() - lastP < 1500) return json(res, { error: "Твърде често" }, 429);
+        pingRate.set(device, Date.now());
+        const line = b.line && byId.has(b.line) ? b.line : null;
+        if (line) watch([line]);
+        const raw = { d: device, lat: b.lat, lon: b.lon, acc: Number.isFinite(b.acc) ? b.acc : null, line, ms: Date.now() };
+        await pullPings();
+        const why = tracker.ingest({ device, t: sim.t, lat: raw.lat, lon: raw.lon, acc: raw.acc, line, real: true });
+        if (!why && hasKV) { const m = JSON.stringify(raw); ownPings.add(m); kv.zadd("kr:pings", raw.ms, m).catch(() => {}); }
+        const d = tracker.devices.get(device);
+        if (d?.line) tracker.update(sim.t, new Set([d.line]));
         let next = null;
         if (d?.vehicle?.kind === "bus") {
           const r = byId.get(d.line);
           const pr = tracker.predict(r, d.vehicle, sim.t).find(x => !x.passed);
           if (pr) next = { name: r.stops[pr.idx].name, eta: clock(pr.eta), mins: Math.max(0, Math.round((pr.eta - sim.t) / 60)) };
         }
-        return json(res, { ok: true, line: d?.line || null, group: d?.vehicle?.id || null, kind: d?.vehicle?.kind || null, phones: d?.vehicle ? [...d.vehicle.members.values()].filter(m => m.confirmed).length : 0, next });
+        return json(res, { ok: !why, rejected: why || null, line: d?.line || null, lineName: d?.line ? byId.get(d.line)?.name : null, group: d?.vehicle?.id || null, kind: d?.vehicle?.kind || null,
+          phones: d?.vehicle ? [...d.vehicle.members.values()].filter(m => m.confirmed).length : 0, confidence: d?.vehicle ? tracker.confidence(d.vehicle, sim.t) : 0, speedKmh: d ? Math.round(Math.max(0, d.speed) * 3.6) : 0, next });
       }
       if (p === "/api/control" && req.method === "POST") {
         const b = await body(req);
@@ -397,7 +442,9 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
       }
       return json(res, { error: "Няма такъв адрес" }, 404);
     } catch (e) {
-      return json(res, { error: String(e.message || e) }, 500);
+      if (e instanceof SyntaxError) return json(res, { error: "Невалидни данни (очаква се JSON)." }, 400);
+      console.error(e);
+      return json(res, { error: "Вътрешна грешка на сървъра." }, 500);
     }
   }
 

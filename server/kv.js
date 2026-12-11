@@ -12,5 +12,10 @@ async function cmd(...args) {
 export const kv = {
   async get(key) { const v = await cmd("GET", key); return v == null ? null : JSON.parse(v); },
   async set(key, value, seconds) { return seconds ? cmd("SET", key, JSON.stringify(value), "EX", String(seconds)) : cmd("SET", key, JSON.stringify(value)); },
-  async del(key) { return cmd("DEL", key); }
+  async del(key) { return cmd("DEL", key); },
+  // подредено множество (точки от телефони по време)
+  async zadd(key, score, member) { return cmd("ZADD", key, String(score), member); },
+  async zrangeAfter(key, after) { return cmd("ZRANGEBYSCORE", key, `(${after}`, "+inf"); },
+  async ztrim(key, before) { return cmd("ZREMRANGEBYSCORE", key, "-inf", String(before)); },
+  async expire(key, s) { return cmd("EXPIRE", key, String(s)); }
 };

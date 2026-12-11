@@ -34,7 +34,7 @@ function start(stopIdx) {
   const real = window.isSecureContext && "geolocation" in navigator && !window.frameElement;
   trip = { id: Math.random().toString(36).slice(2, 10), stopIdx, real, status: null, watch: null, timer: null, sent: 0 };
   if (real) {
-    trip.watch = navigator.geolocation.watchPosition(pos => { trip.pos = [pos.coords.latitude, pos.coords.longitude]; }, () => { trip.real = false; startDemo(); }, { enableHighAccuracy: true });
+    trip.watch = navigator.geolocation.watchPosition(pos => { trip.pos = [pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy]; }, () => { trip.real = false; startDemo(); }, { enableHighAccuracy: true });
     trip.timer = setInterval(sendReal, 10000);
   } else startDemo();
   render();
@@ -44,7 +44,21 @@ function start(stopIdx) {
 function startDemo() {
   const P = line.geom.map(([lon, lat]) => [lon * KX, lat * KY]);
   const cum = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
-  const stopAlong = line.stops.map(s => { const p = [s.lon * KX, s.lat * KY]; let best = [1e18, 0]; for (let i = 1; i < P.length; i++) { const a = P[i - 1], b = P[i], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy; let t = L2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2 : 0; t = Math.max(0, Math.min(1, t)); const d = Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); if (d < best[0]) best = [d, cum[i - 1] + t * Math.sqrt(L2)]; } return best[1]; });
+  // спирките по трасето, всяка търсена само напред от предишната (важно за кръгови линии)
+  let from = 0;
+  const stopAlong = line.stops.map(s => {
+    const p = [s.lon * KX, s.lat * KY]; let best = null, good = null;
+    for (let i = 1; i < P.length; i++) {
+      if (cum[i] < from) continue;
+      const a = P[i - 1], b = P[i], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy, L = Math.sqrt(L2);
+      let t = L2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2 : 0; t = Math.max(L ? Math.max(0, (from - cum[i - 1]) / L) : 0, Math.min(1, t));
+      const d = Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy), al = cum[i - 1] + t * L;
+      if (!best || d < best[0]) best = [d, al];
+      if (good) { if (al > good[2]) break; if (d < good[0]) { good[0] = d; good[1] = al; } } else if (d < 45) good = [d, al, al + 400];
+    }
+    from = (good || best)[1];
+    return from;
+  });
   const at = d => { let i = 1; while (i < cum.length - 1 && cum[i] < d) i++; const t = (d - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1); return [(P[i - 1][0] + t * (P[i][0] - P[i - 1][0])) / KX, (P[i - 1][1] + t * (P[i][1] - P[i - 1][1])) / KY]; };
   trip.demo = { along: stopAlong[trip.stopIdx], next: trip.stopIdx + 1, dwell: 40, stopAlong, at };
   clearInterval(trip.timer);
@@ -62,10 +76,12 @@ function startDemo() {
   }, 2000);
 }
 
-async function sendReal() { if (trip?.pos) send(trip.pos[0], trip.pos[1]); }
-async function send(lat, lon) {
+async function sendReal() { if (trip?.pos) send(trip.pos[0], trip.pos[1], trip.pos[2]); }
+async function send(lat, lon, acc) {
   try {
-    trip.status = await post("/api/ping", { real: trip.real, device: trip.id, lat: lat + (Math.random() - 0.5) * 0.0002, lon: lon + (Math.random() - 0.5) * 0.0002, line: line.id });
+    // в демо режим добавяме малък шум, както при истински GPS
+    const noise = trip.real ? 0 : 0.0002;
+    trip.status = await post("/api/ping", { real: trip.real, device: trip.id, lat: lat + (Math.random() - 0.5) * noise, lon: lon + (Math.random() - 0.5) * noise, acc: acc ?? null, line: line.id });
     trip.sent++;
     trip.next = trip.status.next;
   } catch { trip.status = { error: true }; }
@@ -88,7 +104,7 @@ function render() {
   const kindTxt = s.kind === "bus" ? "Автобусът е потвърден ✓" : s.kind === "candidate" ? "Проверява се…" : s.kind === "notbus" ? "Не прилича на автобус" : "Свързване…";
   app.innerHTML = `<div class="sharing"><span class="pulse"></span>Споделяш анонимно</div>
     <h2>${esc(line.name)}</h2>
-    <div class="card"><small>Статус</small><b>${kindTxt}</b>${s.group ? `<small>група #${s.group} · ${s.phones} потвърдени телефона</small>` : ""}</div>
+    <div class="card"><small>Статус</small><b>${kindTxt}</b>${s.group ? `<small>група #${s.group} · ${s.phones} потвърдени телефона · увереност ${s.confidence || 0}%</small>` : ""}${s.rejected ? `<small>Точката не е приета: ${esc(s.rejected)}</small>` : ""}</div>
     ${trip.next ? `<div class="card"><small>Следваща спирка</small><b>${esc(trip.next.name)}</b><small>след около ${trip.next.mins} мин (${trip.next.eta})</small></div>` : ""}
     <p class="small">${trip.real ? "Използва се GPS на телефона." : "Демо режим: телефонът се движи по линията симулирано (за истински GPS е нужен HTTPS адрес)."} Изпратени точки: ${trip.sent}. Анонимен ID: ${trip.id.slice(0, 4)}…, сменя се при всяко пътуване.</p>
     <button class="danger" id="off">Слязох · спри споделянето</button>`;

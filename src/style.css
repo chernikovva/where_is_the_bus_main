@@ -139,7 +139,10 @@ details ol { margin: .4rem 0 0; padding-left: 1.3rem; }
 .seg button { flex: 1; border: none; background: none; padding: .45rem; border-radius: 7px; cursor: pointer; font-size: .85rem; font-weight: 600; color: var(--muted); }
 .seg button.on { background: var(--accent); color: var(--accent-ink); }
 .switch { display: flex; align-items: center; gap: .6rem; cursor: pointer; font-weight: 600; }
-.switch input { display: none; }
+.switch { position: relative; }
+/* скрит, но достъпен от клавиатура и екранни четци */
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.switch input:focus-visible + span { outline: 3px solid var(--accent); outline-offset: 2px; }
 .switch span { width: 2.6rem; height: 1.5rem; border-radius: 1rem; background: var(--border); position: relative; transition: .2s; flex: none; }
 .switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: calc(1.5rem - 6px); height: calc(1.5rem - 6px); border-radius: 50%; background: #fff; transition: .2s; }
 .switch input:checked + span { background: var(--accent); }
@@ -329,3 +332,14 @@ body.watching .route-form, body.watching .whenbar, body.watching .quick { displa
 html[data-map="satellite"] #map { background: #3b4a3a; }
 html[data-map="terrain"] #map { background: #e8e4d8; }
 html[data-map="grey"] #map { background: #3c3f44; }
+
+/* Качих се: състояние на споделянето и увереност */
+.ridestat { margin-top: .45rem; padding: .5rem .65rem; border-radius: 7px; background: var(--okbg); border: 1.5px solid var(--ok); font-size: .82rem; line-height: 1.45; }
+.conf { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; margin: .4rem 0 .15rem; }
+.conf span { display: block; height: 100%; background: var(--ok); }
+
+/* провинцията: междуградски линии */
+.prov { margin-top: 1rem; padding: .75rem .85rem; border-radius: 8px; background: var(--card2); border: 1.5px solid var(--line); border-left: 4px solid #2f7d4f; }
+.prov b { display: flex; align-items: center; gap: .45rem; font-size: .95rem; }
+.prov p { margin: .45rem 0 0; font-size: .86rem; line-height: 1.55; color: var(--ink); }
+.prov.small { margin: .45rem 0; padding: .45rem .6rem; font-size: .8rem; line-height: 1.45; display: flex; gap: .45rem; align-items: flex-start; }
