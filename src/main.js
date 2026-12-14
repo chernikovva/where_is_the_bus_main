@@ -431,7 +431,7 @@ async function search() {
   const saveBtn = me ? `<button class="link" id="saveRoute">${uiIcon("starOff", 18)} ${L("Запази маршрута", "Save route")}</button>` : "";
   $("content").innerHTML = `<div class="res-head"><span>${options.length} ${options.length === 1 ? L("вариант", "option") : L("варианта", "options")}${when.mode !== "now" ? ` · ${whenLabel()}` : ""}</span>${saveBtn}</div>` + options.map((o, i) => `
     <button class="opt" data-i="${i}">
-      <div class="opt-top"><b>${fmtMin(o.mins)}</b>${o.arrive ? `<em class="when">${o.leave || o.depart} → ${o.arrive}</em>` : ""}<span>${o.transfers ? `${o.transfers} ${o.transfers === 1 ? L("прекачване", "transfer") : L("прекачвания", "transfers")}` : L("без прекачване", "direct")}</span></div>
+      <div class="opt-top"><b>${fmtMin(o.mins)}</b>${o.arrive ? `<em class="when">${o.leaveNext ? L("утре ", "tomorrow ") : ""}${o.leave || o.depart} → ${o.arriveNext && !o.leaveNext ? L("утре ", "tomorrow ") : ""}${o.arrive}</em>` : ""}<span>${o.transfers ? `${o.transfers} ${o.transfers === 1 ? L("прекачване", "transfer") : L("прекачвания", "transfers")}` : L("без прекачване", "direct")}</span></div>
       <div class="chips">${o.legs.map(chip).join("<i>›</i>")}</div>
       ${strip(o)}
       ${o.gapKm ? `<div class="warn">${uiIcon("warn", 16)} ${o.gapKm} ${L("км без обществен транспорт", "km without public transport")}</div>` : ""}
@@ -463,7 +463,7 @@ function trainBoard(tt) {
 const lateTag = m => m == null ? "" : m >= 1 ? `<span class="late">+${m} ${L("мин", "min")}</span>` : `<span class="ontime">${L("навреме", "on time")}</span>`;
 // табло с часовете на автобуса по разписание
 function busBoard(sc) {
-  return `<div class="board">${sc.deps.map((d, i) => `<div class="brow bus"><span class="bt">${d.dep}</span><span class="bd">${i === 0 ? L("следващ", "next") : L("после", "then")}${d.head ? " · " + L("към", "to") + " " + esc(d.head) : ""}</span><span class="bt">${d.arr}</span></div>`).join("")}<div class="bsrc">${L("разписание", "timetable")}: ${esc(sc.source)}</div></div>`;
+  return `<div class="board">${sc.deps.map((d, i) => `<div class="brow bus"><span class="bt">${d.next ? L("утре ", "tmrw ") : ""}${d.dep}</span><span class="bd">${i === 0 ? L("следващ", "next") : L("после", "then")}${d.head ? " · " + L("към", "to") + " " + esc(d.head) : ""}</span><span class="bt">${d.arr}</span></div>`).join("")}<div class="bsrc">${L("разписание", "timetable")}: ${esc(sc.source)}</div></div>`;
 }
 const minsUntil = hhmm => { const [h, m] = hhmm.split(":").map(Number); const n = new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Sofia" })); let d = h * 60 + m - (n.getHours() * 60 + n.getMinutes()); if (d < -60) d += 1440; return d; };
 
@@ -568,7 +568,7 @@ function nextLeg(auto = false) {
 function renderTrip() {
   const o = cur;
   const step = (icon, html, cls = "") => `<div class="step ${cls}"><div class="ico">${icon}</div><div class="txt">${html}</div></div>`;
-  let html = `<div class="trip-head"><button class="link" id="back">← ${L("Варианти", "Options")}</button><span>${o.arrive ? `${L("пристигане", "arrive")} ${o.arrive} · ` : ""}${fmtMin(o.mins)} · ${o.transfers} ${L("прекачв.", "transf.")}</span></div>`;
+  let html = `<div class="trip-head"><button class="link" id="back">← ${L("Варианти", "Options")}</button><span>${o.arrive ? `${L("пристигане", "arrive")} ${o.arriveNext ? L("утре ", "tomorrow ") : ""}${o.arrive} · ` : ""}${fmtMin(o.mins)} · ${o.transfers} ${L("прекачв.", "transf.")}</span></div>`;
   o.legs.forEach((l, i) => {
     const isActive = i === active, done = active >= 0 ? i < active && (l.type === "ride" || l.type === "train") : active === -1 && transitIdx(o).length && i <= transitIdx(o).slice(-1)[0];
     if (l.type === "walk") html += step(modeIcon("walk", 34), L(`Пеша ${fmtDist(l.m)} (${l.mins} мин) до <b>${esc(l.to.name)}</b>`, `Walk ${fmtDist(l.m)} (${l.mins} min) to <b>${esc(l.to.name)}</b>`), "walk");

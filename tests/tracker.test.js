@@ -8,7 +8,7 @@ const burgas = { lat: 42.4937, lon: 27.4721, r: 4000 }, pomorie = { lat: 42.5684
 
 describe("данни", () => {
   it("всяка линия има източник (OpenStreetMap или официален документ)", () => {
-    for (const r of app.routes) expect(r.source, r.name).toMatch(/openstreetmap\.org|ted\.europa\.eu|transportburgas\.bg/);
+    for (const r of app.routes) expect(r.source, r.name).toMatch(/openstreetmap\.org|ted\.europa\.eu|transportburgas\.bg|burgasbus\.info/);
   });
   it("спирките вървят напред по трасето", () => {
     for (const r of app.routes) for (let i = 1; i < r.stops.length; i++) expect(r.stops[i].along).toBeGreaterThanOrEqual(r.stops[i - 1].along);

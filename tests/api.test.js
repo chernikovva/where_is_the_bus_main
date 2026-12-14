@@ -57,6 +57,44 @@ describe("междуградски линии и участъци без лин�
   });
 });
 
+describe("подредба на вариантите", () => {
+  const legsOf = o => o.legs.map(l => l.type);
+  it("ако има вариант само с транспорт, не се показва „автобус + такси“", async () => {
+    for (const q of ["from=42.6913,27.7065,400&to=42.4196,27.6950,400", "from=42.7050,27.7130,400&to=42.4196,27.6950,400", "from=42.6913,27.7065,400&to=42.4196,27.6950,400&pref=access", "from=42.6913,27.7065,400&to=42.4196,27.6950,400&pref=notransfer"]) {
+      const r = await call("/api/plan?" + q);
+      expect(r.body[0].gapKm, q).toBe(0);
+      for (const o of r.body) { const t = legsOf(o); expect(t.includes("gap") && (t.includes("ride") || t.includes("train")), q).toBe(false); }
+    }
+  });
+  it("Бургас → Слънчев бряг: директен автобус по официалното разписание", async () => {
+    const r = await call("/api/plan?from=42.4937,27.4721,400&to=42.6913,27.7065,400&at=2027-03-10T11:00");
+    const ride = r.body[0].legs.find(l => l.type === "ride");
+    expect(ride.name).toMatch(/Слънчев бряг/);
+    expect(ride.schedule.deps.length).toBeGreaterThan(0);
+    expect(r.body[0].legs.filter(l => l.type === "ride").length).toBe(1);
+  });
+  it("Бургас → Поморие: без обиколка през Слънчев бряг", async () => {
+    const r = await call("/api/plan?from=42.4937,27.4721,400&to=42.5585,27.6427,400&at=2027-03-10T11:00");
+    for (const o of r.body) expect(o.legs.filter(l => l.type === "ride").length).toBe(1);
+  });
+  it("Бургас → Царево: курсът „само понеделник и петък“ не излиза във вторник", async () => {
+    const mon = await call("/api/plan?from=42.4937,27.4721,400&to=42.1703,27.8483,400&at=2027-03-08T15:00");
+    const tue = await call("/api/plan?from=42.4937,27.4721,400&to=42.1703,27.8483,400&at=2027-03-09T15:00");
+    const first = r => r.body[0].legs.find(l => l.type === "ride").schedule.deps[0];
+    expect(first(mon).dep).toBe("15:30");
+    expect(first(tue).dep).toBe("07:00");
+    expect(first(tue).next).toBe(1);
+  });
+  it("линия, която днес вече не върви, не се предлага като вариант", async () => {
+    const r = await call("/api/plan?from=42.4937,27.4721,400&to=42.2680,27.7560,400&at=2027-03-10T13:00");
+    for (const o of r.body) for (const l of o.legs) if (l.type === "ride" && String(l.route).startsWith("OFF-") && /^Бургас/.test(l.name)) expect(l.schedule, l.name).toBeTruthy();
+  });
+  it("късно вечер автобусът за сутринта остава като вариант", async () => {
+    const r = await call("/api/plan?from=42.6913,27.7065,400&to=42.4196,27.6950,400&at=2027-03-10T23:30");
+    expect(r.body.some(o => o.legs.some(l => l.name === "Бургас – Созопол" && l.schedule))).toBe(true);
+  });
+});
+
 describe("търсене и спирки", () => {
   it("търсенето намира град, гара и спирка", async () => {
     const r = await call("/api/search?q=" + encodeURIComponent("бургас"));

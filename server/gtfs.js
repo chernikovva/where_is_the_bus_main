@@ -143,6 +143,7 @@ export class Feed {
     this.svc = data.services.map(b => Buffer.from(b, "base64"));
     this.trips = data.trips.map(([id, r, v, s, h, w]) => ({ id, r: data.routes[r], v, s, h, w }));
     this.hasAccess = this.trips.some(t => t.w === 1);
+    this.lines = new Set(this.trips.map(t => t.r.line).filter(Boolean)); // официални линии с поне един курс
     this.byStop = new Map();
     this.trips.forEach((t, i) => { for (let k = 0; k < t.s.length; k += 3) { const s = t.s[k]; let a = this.byStop.get(s); if (!a) this.byStop.set(s, a = []); a.push(i); } });
     this.byId = new Map(this.trips.map((t, i) => [t.id, i]));
@@ -172,7 +173,7 @@ export class Feed {
       dep: t.s[a + 2] * 60 + off, arr: t.s[b + 1] * 60 + off, stops: (b - a) / 3 };
   }
   // следващите директни курсове между две спирки (за автобуси, трамваи и т.н.); ref = номер на линията
-  nextDirect(fromSt, toSt, day, after, ref, n = 3, access = false) {
+  nextDirect(fromSt, toSt, day, after, ref, n = 3, access = false, lineId = null) {
     const A = new Set(this.match(fromSt, 160)), B = new Set(this.match(toSt, 160));
     if (!A.size || !B.size) return [];
     const want = ref ? normRef(ref) : null;
@@ -182,6 +183,8 @@ export class Feed {
       const t = this.trips[ti];
       if (want && normRef(t.r.n) !== want) continue;
       if (access && this.hasAccess && t.w !== 1) continue;
+      // официалните линии (OFF-…) вземат само своите курсове, а не на съседна линия със същите спирки
+      if (lineId && String(lineId).startsWith("OFF-") && t.r.line && t.r.line !== lineId) continue;
       for (let a = 0; a < t.s.length; a += 3) {
         if (!A.has(t.s[a])) continue;
         let b = -1; for (let k = a + 3; k < t.s.length; k += 3) if (B.has(t.s[k])) { b = k; break; }
@@ -189,7 +192,7 @@ export class Feed {
         for (const dd of [-1, 0, 1]) {
           if (!this.runs(t, day + dd)) continue;
           const dep = t.s[a + 2] * 60 + dd * DAY;
-          if (dep >= after && dep <= after + 6 * 3600) out.push(this.leg(t, a, b, dd * DAY));
+          if (dep >= after && dep <= after + 20 * 3600) out.push(this.leg(t, a, b, dd * DAY));
         }
         break;
       }
@@ -269,24 +272,30 @@ export function officialFeed(data, id) {
   const DAY = 86400000, today = Math.floor(Date.now() / DAY), first = today - 7, last = today + 400;
   const bits = test => { const b = Buffer.alloc(Math.ceil((last - first + 1) / 8)); for (let d = first; d <= last; d++) if (test((d + 4) % 7)) { const k = d - first; b[k >> 3] |= 1 << (k & 7); } return b.toString("base64"); };
   const services = [bits(w => w >= 1 && w <= 5), bits(w => w === 0 || w === 6)]; // делник, събота и неделя
+  // „15:30@15“ = само в определени дни от седмицата (0 = неделя, 1 = понеделник … 6 = събота)
+  const masks = new Map();
+  const serviceFor = (t, v) => { const m = t.split("@")[1]; if (!m) return v; if (!masks.has(m)) { masks.set(m, services.length); services.push(bits(w => m.includes(String(w)))); } return masks.get(m); };
   const stops = [], key = new Map();
   const sid = s => { const k = `${s.n}|${s.lat}|${s.lon}`; if (!key.has(k)) { key.set(k, stops.length); stops.push([s.n, s.lat, s.lon, 0]); } return key.get(k); };
   const routes = [], trips = [];
-  const min = t => { const [h, m] = t.replace("*", "").split(":").map(Number); return h * 60 + m; };
+  const min = t => { const [h, m] = t.replace("*", "").split("@")[0].split(":").map(Number); return h * 60 + m; };
+  // star: какво значи * в разписанието (по подразбиране „през Равадиново“, +10 мин, както е за Созопол)
+  const star = data.star || { extra: 10, label: "през Равадиново" };
   data.lines.forEach((l, li) => {
-    const dir = li === 0 ? "from" : "back";
-    for (const [op, days] of Object.entries(data.timetable)) {
+    const dir = l.dir || (li === 0 ? "from" : "back");
+    const table = l.tt ? data.timetables[l.tt] : data.timetable;
+    for (const [op, days] of Object.entries(table || {})) {
       const ri = routes.length; routes.push({ n: "", t: "автобус", train: false, c: "", op, line: l.id });
       for (const [dt, v] of [["weekday", 0], ["weekend", 1]]) for (const t of (days[dt]?.[dir] || "").split(/\s+/).filter(Boolean)) {
-        const extra = t.includes("*") ? 10 : 0, dep = min(t), s = [];
+        const extra = t.includes("*") ? star.extra : 0, dep = min(t), s = [];
         l.stops.forEach((st, i) => { const a = dep + l.offsets[i] + (i ? extra : 0); s.push(sid(st), a, a); });
-        trips.push([`${l.id}-${op}-${dt}-${t}`, ri, v, s, `${l.stops.at(-1).n} (${op}${extra ? ", през Равадиново" : ""})`, 0]);
+        trips.push([`${l.id}-${op}-${dt}-${t}`, ri, serviceFor(t, v), s, `${l.stops.at(-1).n} (${op}${t.includes("*") && star.label ? ", " + star.label : ""})`, 0]);
       }
     }
   });
   let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
   for (const s of stops) { minLat = Math.min(minLat, s[1]); maxLat = Math.max(maxLat, s[1]); minLon = Math.min(minLon, s[2]); maxLon = Math.max(maxLon, s[2]); }
-  return new Feed({ v: 3, id, name: data.note ? `Официално разписание: ${data.lines[0].name}` : id, region: "", fetched: new Date().toISOString(), first, last, validFrom: "", validTo: "",
+  return new Feed({ v: 3, id, name: data.note ? `Официално разписание: ${data.name || data.lines[0].name}` : id, region: "", fetched: new Date().toISOString(), first, last, validFrom: "", validTo: "",
     bbox: [minLon, minLat, maxLon, maxLat], routes, services, stops, trips });
 }
 

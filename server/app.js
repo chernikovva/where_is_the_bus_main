@@ -77,21 +77,49 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
         }
         // автобус, трамвай, тролейбус, метро
         let deps = [];
-        for (const f of feeds.forPoint(l.board)) { deps = f.nextDirect({ name: l.board.name, lat: l.board.lat, lon: l.board.lon }, { name: l.alight.name, lat: l.alight.lat, lon: l.alight.lon }, day, t, l.ref, 3, access); if (deps.length) { l.schedule = { source: f.name, feed: f.id, access: access ? (f.hasAccess ? "yes" : "unknown") : null, deps: deps.map(d => ({ dep: hm(d.dep), arr: hm(d.arr), head: d.head, trip: d.trip })), waitMin: Math.round((deps[0].dep - t) / 60) }; break; } }
+        for (const f of feeds.forPoint(l.board)) { deps = f.nextDirect({ name: l.board.name, lat: l.board.lat, lon: l.board.lon }, { name: l.alight.name, lat: l.alight.lat, lon: l.alight.lon }, day, t, l.ref, 3, access, l.route); if (deps.length) { l.schedule = { source: f.name, feed: f.id, access: access ? (f.hasAccess ? "yes" : "unknown") : null, deps: deps.map(d => ({ dep: hm(d.dep), arr: hm(d.arr), next: d.dep >= 86400 ? 1 : 0, head: d.head, trip: d.trip })), waitMin: Math.round((deps[0].dep - t) / 60) }; break; } }
         if (deps.length) { l.mins = Math.round((deps[0].arr - deps[0].dep) / 60); t = deps[0].arr; any = true; if (o.firstDep == null && firstTransit === l) o.firstDep = deps[0].dep; }
-        else { all = false; t += (l.mins + (isCity(l.kind) ? 5 : 15)) * 60; }
+        else {
+          all = false; t += (l.mins + (isCity(l.kind) ? 5 : 15)) * 60;
+          // линия с официално разписание, но без курс в следващите часове: тя не върви сега
+          if (String(l.route).startsWith("OFF-") && [...feeds.feeds.values()].some(f => f.lines?.has(l.route))) o.noService = true;
+        }
       }
       if (!any) t = now + o.mins * 60;
       o.mins = Math.round((t - now) / 60); o.arrive = hm(t); o.depart = hm(now); o.scheduled = all; o.start = now; o.end = t;
       // тръгване от дома: колкото по-късно може, без да се изпусне първият курс
       const firstWalk = o.legs.slice(0, Math.max(0, firstIdx)).reduce((a, l) => a + l.mins * 60, 0);
-      if (o.firstDep != null) { o.leave = hm(o.firstDep - firstWalk - 60); o.mins = Math.round((t - (o.firstDep - firstWalk - 60)) / 60); }
+      if (o.firstDep != null) { o.leave = hm(o.firstDep - firstWalk - 60); o.mins = Math.round((t - (o.firstDep - firstWalk - 60)) / 60); o.leaveNext = o.firstDep - firstWalk - 60 >= 86400 ? 1 : 0; }
+      o.arriveNext = t >= 86400 ? 1 : 0; // пристигане на следващия ден (за надпис „утре“)
     }
     // подредба по време, но участъците „без обществен транспорт“ (такси) се наказват: 4 мин на км,
     // за да не изпреварват истинската линия само защото с такси е по-бързо
+    // Ако има вариант изцяло с обществен транспорт, смесените „автобус + такси“ не се показват,
+    // а вариантът само с кола/такси остава последен като алтернатива.
+    if (options.some(o => !o.noService)) options = options.filter(o => !o.noService);
+    const transit = o => o.legs.some(l => l.type === "ride" || l.type === "train");
     const key = o => o.mins + (o.gapKm || 0) * 4;
-    const best = Math.min(...options.map(key));
-    return options.filter(o => key(o) <= best * 1.5 + 30).sort((a, b) => key(a) - key(b));
+    const pure = options.filter(o => transit(o) && !o.gapKm), mixed = options.filter(o => transit(o) && o.gapKm), car = options.filter(o => !transit(o));
+    // без „обиколки“: вариант, който се прекачва в точка по-далеч от целта от самото начало
+    // (напр. Несебър → Слънчев бряг → обратно към Бургас), не се показва, ако има друг
+    const pt = l => l.type === "walk" || l.type === "gap" ? l.to : l.alight;
+    const startOf = o => { const l = o.legs[0]; return l.type === "walk" || l.type === "gap" ? l.from : l.board; };
+    const far = (a, b) => Math.hypot((a.lat - b.lat) * 111, (a.lon - b.lon) * 82);
+    const detour = o => { const A = startOf(o), B = pt(o.legs.at(-1)); if (!A || !B) return false; const d0 = far(A, B); return o.legs.slice(0, -1).some(l => (l.type === "ride" || l.type === "train") && pt(l) && far(pt(l), B) > d0 + 1); };
+    const keep = list => { const ok = list.filter(o => !detour(o)); return ok.length ? ok : list; };
+    // смесен вариант има смисъл само ако автобусът/влакът наистина спестява път с кола
+    const carKm = car.length ? Math.min(...car.map(o => o.gapKm || 0)) : Infinity;
+    const useful = mixed.filter(o => o.gapKm < carKm * 0.85);
+    const main = keep(pure.length ? pure : useful.length ? useful : mixed);
+    const best = Math.min(...main.map(key));
+    let out = main.filter(o => key(o) <= best * 1.5 + 30).sort((a, b) => key(a) - key(b));
+    // вариант с повече прекачвания има смисъл само ако не е много по-бавен от най-добрия
+    const rides = o => o.legs.filter(l => l.type === "ride" || l.type === "train").length;
+    if (out.length) { const top = out[0]; out = out.filter(o => o === top || !(rides(o) > rides(top) && o.mins > top.mins * 1.25 + 5)); }
+    // еднакви варианти (същите часове и същия брой качвания) се показват веднъж
+    const sig = new Set();
+    out = out.filter(o => { const k = `${o.leave || o.depart}|${o.arrive}|${rides(o)}|${o.legs.filter(l => l.schedule).map(l => l.schedule.deps[0].trip).join(",")}`; if (sig.has(k)) return false; sig.add(k); return true; });
+    return out.concat(car.sort((a, b) => a.mins - b.mins).slice(0, 1));
   }
   // истинските превозни средства от официалните данни в реално време (където ги има) за следващите курсове
   function official(sc) {
