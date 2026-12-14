@@ -11,7 +11,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 300,
-      "includeFiles": "{data-gtfs/**,public/data/**}"
+      "includeFiles": "{data-gtfs/**,data-official/**,public/data/**}"
     }
   },
   "crons": [

@@ -9,7 +9,7 @@ import { Tracker } from "./tracker.js";
 import { Simulator } from "./simulator.js";
 import { Router } from "./router.js";
 import { Users } from "./users.js";
-import { FeedStore } from "./gtfs.js";
+import { FeedStore, officialFeed } from "./gtfs.js";
 import { walkPaths } from "./walk.js";
 import os from "node:os";
 import { kv, hasKV } from "./kv.js";
@@ -34,6 +34,9 @@ const hm = sec => { sec = ((sec % 86400) + 86400) % 86400; return `${String(Math
 // serverless = true на Vercel: файловете са само за четене, разписанията идват готови от сглобяването
 export function createApp({ autoStart = true, serverless = false } = {}) {
   const raw = JSON.parse(fs.readFileSync(path.join(DATA, "routes.json"), "utf8"));
+  // междуградски линии с официално разписание от общината, които ги няма в OpenStreetMap (data-official/)
+  const OFFICIAL = path.join(ROOT, "data-official"), officialData = [];
+  try { for (const f of fs.readdirSync(OFFICIAL)) if (f.endsWith(".json")) { const d = JSON.parse(fs.readFileSync(path.join(OFFICIAL, f), "utf8")); officialData.push([f, d]); raw.push(...d.lines); } } catch { /* няма */ }
   for (const r of raw) if (r.id.startsWith("P")) r.kind = "извънградска";
   const routes = raw.filter(r => r.geom.length > 1 && r.stops.length > 1).map(prepareRoute);
   const byId = new Map(routes.map(r => [r.id, r]));
@@ -41,6 +44,7 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
   const users = new Users(serverless ? path.join(os.tmpdir(), "data-users.json") : path.join(ROOT, "data-users.json"));
   // истински разписания от Националната точка за достъп (БДЖ и градовете); обновяват се сами
   const feeds = new FeedStore(path.join(ROOT, "data-gtfs"));
+  for (const [f, d] of officialData) feeds.feeds.set(`official-${f}`, officialFeed(d, `official-${f}`));
   if (autoStart && !serverless) feeds.auto();
   const isCity = k => /градска|трамвай|тролейбус|метро/.test(k || "");
 

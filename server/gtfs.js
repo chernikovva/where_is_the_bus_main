@@ -263,6 +263,33 @@ export class Feed {
   info() { return { id: this.id, name: this.name, region: this.data.region, fetched: this.data.fetched, file: this.data.fileCreated, validFrom: this.data.validFrom, validTo: this.data.validTo, trips: this.trips.length, stops: this.stops.length }; }
 }
 
+// Официални разписания, които не са в Националната точка за достъп (папка data-official/):
+// същият вид данни като при GTFS, за да работят еднакво в търсенето и в таблото на спирката.
+export function officialFeed(data, id) {
+  const DAY = 86400000, today = Math.floor(Date.now() / DAY), first = today - 7, last = today + 400;
+  const bits = test => { const b = Buffer.alloc(Math.ceil((last - first + 1) / 8)); for (let d = first; d <= last; d++) if (test((d + 4) % 7)) { const k = d - first; b[k >> 3] |= 1 << (k & 7); } return b.toString("base64"); };
+  const services = [bits(w => w >= 1 && w <= 5), bits(w => w === 0 || w === 6)]; // делник, събота и неделя
+  const stops = [], key = new Map();
+  const sid = s => { const k = `${s.n}|${s.lat}|${s.lon}`; if (!key.has(k)) { key.set(k, stops.length); stops.push([s.n, s.lat, s.lon, 0]); } return key.get(k); };
+  const routes = [], trips = [];
+  const min = t => { const [h, m] = t.replace("*", "").split(":").map(Number); return h * 60 + m; };
+  data.lines.forEach((l, li) => {
+    const dir = li === 0 ? "from" : "back";
+    for (const [op, days] of Object.entries(data.timetable)) {
+      const ri = routes.length; routes.push({ n: "", t: "автобус", train: false, c: "", op, line: l.id });
+      for (const [dt, v] of [["weekday", 0], ["weekend", 1]]) for (const t of (days[dt]?.[dir] || "").split(/\s+/).filter(Boolean)) {
+        const extra = t.includes("*") ? 10 : 0, dep = min(t), s = [];
+        l.stops.forEach((st, i) => { const a = dep + l.offsets[i] + (i ? extra : 0); s.push(sid(st), a, a); });
+        trips.push([`${l.id}-${op}-${dt}-${t}`, ri, v, s, `${l.stops.at(-1).n} (${op}${extra ? ", през Равадиново" : ""})`, 0]);
+      }
+    }
+  });
+  let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+  for (const s of stops) { minLat = Math.min(minLat, s[1]); maxLat = Math.max(maxLat, s[1]); minLon = Math.min(minLon, s[2]); maxLon = Math.max(maxLon, s[2]); }
+  return new Feed({ v: 3, id, name: data.note ? `Официално разписание: ${data.lines[0].name}` : id, region: "", fetched: new Date().toISOString(), first, last, validFrom: "", validTo: "",
+    bbox: [minLon, minLat, maxLon, maxLat], routes, services, stops, trips });
+}
+
 // ---------- GTFS-Realtime: малък декодер на protobuf (само полетата, които ползваме) ----------
 function pb(buf, fn) {
   let p = 0;

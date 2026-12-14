@@ -401,12 +401,15 @@ const walkCache = new Map();
 async function fixWalks(list) {
   const jobs = [];
   for (const o of list) for (const l of o.legs) {
-    if (l.type !== "walk" || l.streets || l.m < 40 || l.geom.length < 2) continue;
-    const a = l.geom[0], b = l.geom[l.geom.length - 1], key = `${a[0].toFixed(5)},${a[1].toFixed(5)};${b[0].toFixed(5)},${b[1].toFixed(5)}`;
-    jobs.push((walkCache.get(key) || (walkCache.set(key, fetch(`https://routing.openstreetmap.de/routed-foot/route/v1/driving/${key}?overview=full&geometries=geojson`).then(r => r.json()).catch(() => null)), walkCache.get(key))).then(j => {
-      const rt = j?.routes?.[0]; if (!rt || rt.distance > l.m * 3 + 300) return;
+    const car = l.type === "gap";
+    if ((l.type !== "walk" && !car) || l.streets || l.roads || l.m < 40 || l.geom.length < 2) continue;
+    const a = l.geom[0], b = l.geom[l.geom.length - 1], key = `${car ? "car" : "foot"}/route/v1/driving/${a[0].toFixed(5)},${a[1].toFixed(5)};${b[0].toFixed(5)},${b[1].toFixed(5)}`;
+    jobs.push((walkCache.get(key) || (walkCache.set(key, fetch(`https://routing.openstreetmap.de/routed-${key}?overview=full&geometries=geojson`).then(r => r.json()).catch(() => null)), walkCache.get(key))).then(j => {
+      const rt = j?.routes?.[0]; if (!rt || rt.distance > l.m * (car ? 4 : 3) + (car ? 2000 : 300)) return;
       const old = l.mins;
-      l.geom = [a, ...rt.geometry.coordinates, b]; l.m = Math.round(rt.distance); l.mins = Math.max(1, Math.round(rt.distance / 1.2 / 60)); l.streets = true; o.mins += l.mins - old;
+      l.geom = [a, ...rt.geometry.coordinates, b]; l.m = Math.round(rt.distance);
+      l.mins = car ? Math.max(1, Math.round(rt.duration * 1.1 / 60)) : Math.max(1, Math.round(rt.distance / 1.2 / 60));
+      car ? (l.roads = true) : (l.streets = true); o.mins += l.mins - old;
     }));
   }
   if (!jobs.length) return;

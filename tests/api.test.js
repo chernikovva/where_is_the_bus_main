@@ -41,6 +41,22 @@ describe("маршрути", () => {
   });
 });
 
+describe("междуградски линии и участъци без линия", () => {
+  it("Слънчев бряг → Созопол: с автобус по официалното разписание, без такси", async () => {
+    const r = await call("/api/plan?from=42.6913,27.7065,400&to=42.4196,27.6950,400");
+    const ride = r.body[0].legs.find(l => l.name === "Бургас – Созопол");
+    expect(ride).toBeTruthy();
+    expect(ride.schedule.deps.length).toBeGreaterThan(0);
+    expect(r.body[0].gapKm).toBe(0);
+  });
+  it("участък без линия под 2 км е пеша, а не с такси", async () => {
+    for (const q of ["from=42.6913,27.7065,400&to=42.4196,27.6950,400", "from=42.4937,27.4721,400&to=42.5684,27.6168,400"]) {
+      const r = await call("/api/plan?" + q);
+      for (const o of r.body) for (const l of o.legs) if (l.type === "gap") expect(l.m).toBeGreaterThan(2000);
+    }
+  });
+});
+
 describe("търсене и спирки", () => {
   it("търсенето намира град, гара и спирка", async () => {
     const r = await call("/api/search?q=" + encodeURIComponent("бургас"));

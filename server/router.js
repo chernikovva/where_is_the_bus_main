@@ -15,7 +15,8 @@
 import { toXY, toLonLat } from "./geo.js";
 
 const WALK_SPEED = 1.2;           // м/с
-const WALK_MAX = 350, STATION_WALK = 600, ACCESS_WALK = 1500;
+const WALK_MAX = 350, STATION_WALK = 600, ACCESS_WALK = 2000;
+const GAP_AS_WALK = 2000;          // до 2 км без линия се ходи пеша, а не с такси
 const TRAIN_SPEED = 17;           // м/с, около 60 км/ч средно със спиранията
 const GAP_SPEED = 11, GAP_PENALTY = 1800, GAP_MAX = 45000;
 // цена за търсенето: участък без линия е много "скъп", за да се избира само ако няма друг начин
@@ -251,6 +252,13 @@ export class Router {
   }
 
   finish(legs, cost) {
+    // кратък участък „без линия“ (до 2 км) е пеша; съседните пешеходни части се сливат
+    for (const l of legs) if (l.type === "gap" && l.m <= GAP_AS_WALK) l.type = "walk";
+    for (let i = legs.length - 1; i > 0; i--) if (legs[i].type === "walk" && legs[i - 1].type === "walk") {
+      const a = legs[i - 1], b = legs[i]; a.to = b.to; a.m += b.m; a.geom.push(...b.geom.slice(1)); legs.splice(i, 1);
+    }
+    // пешеходни части под 15 м (същата спирка) не се показват
+    for (let i = legs.length - 1; i >= 0 && legs.length > 1; i--) if (legs[i].type === "walk" && (legs[i].m || 0) < 15) legs.splice(i, 1);
     for (const l of legs) {
       if (l.type === "walk") l.mins = Math.max(1, Math.round(l.m * 1.25 / WALK_SPEED / 60));
       if (l.type === "gap") l.mins = Math.round(l.m * 1.3 / GAP_SPEED / 60);
