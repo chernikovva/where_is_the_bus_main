@@ -80,14 +80,23 @@ describe("подредба на вариантите", () => {
   it("Бургас → Царево: курсът „само понеделник и петък“ не излиза във вторник", async () => {
     const mon = await call("/api/plan?from=42.4937,27.4721,400&to=42.1703,27.8483,400&at=2027-03-08T15:00");
     const tue = await call("/api/plan?from=42.4937,27.4721,400&to=42.1703,27.8483,400&at=2027-03-09T15:00");
-    const first = r => r.body[0].legs.find(l => l.type === "ride").schedule.deps[0];
-    expect(first(mon).dep).toBe("15:30");
-    expect(first(tue).dep).toBe("07:00");
-    expect(first(tue).next).toBe(1);
+    const deps = r => r.body.flatMap(o => o.legs.filter(l => l.type === "ride" && l.schedule).flatMap(l => l.schedule.deps.filter(d => !d.next).map(d => d.dep)));
+    expect(deps(mon)).toContain("15:30");
+    expect(deps(tue)).not.toContain("15:30");
   });
   it("линия, която днес вече не върви, не се предлага като вариант", async () => {
     const r = await call("/api/plan?from=42.4937,27.4721,400&to=42.2680,27.7560,400&at=2027-03-10T13:00");
     for (const o of r.body) for (const l of o.legs) if (l.type === "ride" && String(l.route).startsWith("OFF-") && /^Бургас/.test(l.name)) expect(l.schedule, l.name).toBeTruthy();
+  });
+  it("София → Ловеч: директен автобус от Централна автогара с разписание", async () => {
+    const r = await call("/api/plan?from=42.7095,23.3220,400&to=43.1370,24.7170,400&at=2027-03-10T09:00");
+    const ride = r.body[0].legs.find(l => l.type === "ride");
+    expect(ride.name).toMatch(/Ловеч/);
+    expect(ride.schedule.deps.length).toBeGreaterThan(0);
+  });
+  it("Бургас → Елхово: автобус от Автогара Запад", async () => {
+    const r = await call("/api/plan?from=42.5030,27.4581,400&to=42.1730,26.5670,400&at=2027-03-10T12:00");
+    expect(r.body[0].legs.some(l => l.type === "ride" && /Елхово/.test(l.name) && l.schedule)).toBe(true);
   });
   it("късно вечер автобусът за сутринта остава като вариант", async () => {
     const r = await call("/api/plan?from=42.6913,27.7065,400&to=42.4196,27.6950,400&at=2027-03-10T23:30");

@@ -8,3 +8,6 @@ data-gtfs/
 data-bdz.json
 server/bdz.js
 _to_delete/
+# работни файлове на инструментите за официалните разписания
+tools/.cache/
+tools/.osrm-cache.json

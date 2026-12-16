@@ -274,11 +274,15 @@ export class Router {
   // няколко различни варианта: след всеки намерен, линиите му се избягват
   options(from, to, n = 3, prefs = {}) {
     const out = [], avoid = new Set(), seen = new Set();
+    let noTrain = !!prefs.noTrain;
     for (let k = 0; k < n + 2 && out.length < n; k++) {
-      const o = this.plan(from, to, { ...prefs, avoid });
+      const o = this.plan(from, to, { ...prefs, avoid, noTrain });
       const rides = o.legs.filter(l => l.type === "ride");
+      // след вариант с влак търсим и без влак, за да излязат и автобусите
+      const hadTrain = o.legs.some(l => l.type === "train");
       const key = o.legs.filter(l => l.type === "ride" || l.type === "train").map(l => l.ref || l.name).join(">");
       if (!seen.has(key)) { seen.add(key); out.push(o); }
+      if (hadTrain && !noTrain) { noTrain = true; for (const r of rides) avoid.add(r.route); continue; }
       if (!rides.length) break;
       for (const r of rides) avoid.add(r.route);
     }

@@ -279,6 +279,19 @@ export function officialFeed(data, id) {
   const sid = s => { const k = `${s.n}|${s.lat}|${s.lon}`; if (!key.has(k)) { key.set(k, stops.length); stops.push([s.n, s.lat, s.lon, 0]); } return key.get(k); };
   const routes = [], trips = [];
   const min = t => { const [h, m] = t.replace("*", "").split("@")[0].split(":").map(Number); return h * 60 + m; };
+  // формат v2: всеки курс има свои дни (d = пн…нд, напр. "1111100") и минути до всяка спирка (o)
+  if (data.v === 2) {
+    const dm = new Map();
+    const svc = d => { if (!dm.has(d)) { dm.set(d, services.length); services.push(bits(w => d[(w + 6) % 7] === "1")); } return dm.get(d); };
+    for (const l of data.lines) {
+      const ri = routes.length; routes.push({ n: "", t: "автобус", train: false, c: "", op: l.operator || "", line: l.id });
+      for (const tr of l.trips) {
+        const dep = min(tr.t), s = [];
+        l.stops.forEach((st, i) => { const a = dep + tr.o[i]; s.push(sid(st), a, a); });
+        trips.push([`${l.id}-${tr.t}-${tr.d}`, ri, svc(tr.d), s, `${l.stops.at(-1).n}${l.operator ? ` (${l.operator})` : ""}`, 0]);
+      }
+    }
+  } else {
   // star: какво значи * в разписанието (по подразбиране „през Равадиново“, +10 мин, както е за Созопол)
   const star = data.star || { extra: 10, label: "през Равадиново" };
   data.lines.forEach((l, li) => {
@@ -293,6 +306,7 @@ export function officialFeed(data, id) {
       }
     }
   });
+  }
   let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
   for (const s of stops) { minLat = Math.min(minLat, s[1]); maxLat = Math.max(maxLat, s[1]); minLon = Math.min(minLon, s[2]); maxLon = Math.max(maxLon, s[2]); }
   return new Feed({ v: 3, id, name: data.note ? `Официално разписание: ${data.name || data.lines[0].name}` : id, region: "", fetched: new Date().toISOString(), first, last, validFrom: "", validTo: "",

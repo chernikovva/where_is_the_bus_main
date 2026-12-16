@@ -77,7 +77,11 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
         }
         // автобус, трамвай, тролейбус, метро
         let deps = [];
-        for (const f of feeds.forPoint(l.board)) { deps = f.nextDirect({ name: l.board.name, lat: l.board.lat, lon: l.board.lon }, { name: l.alight.name, lat: l.alight.lat, lon: l.alight.lon }, day, t, l.ref, 3, access, l.route); if (deps.length) { l.schedule = { source: f.name, feed: f.id, access: access ? (f.hasAccess ? "yes" : "unknown") : null, deps: deps.map(d => ({ dep: hm(d.dep), arr: hm(d.arr), next: d.dep >= 86400 ? 1 : 0, head: d.head, trip: d.trip })), waitMin: Math.round((deps[0].dep - t) / 60) }; break; } }
+        // официална линия: най-ранният курс на която и да е официална линия между същите две спирки
+        // (един превозвач кара през селата, друг е експрес, но пътникът хваща първия)
+        const off = String(l.route).startsWith("OFF-"), here = feeds.forPoint(l.board);
+        const tries = off ? [...here.filter(f => f.lines?.size).map(f => [f, null]), ...here.map(f => [f, l.route])] : here.map(f => [f, l.route]);
+        for (const [f, lid] of tries) { deps = f.nextDirect({ name: l.board.name, lat: l.board.lat, lon: l.board.lon }, { name: l.alight.name, lat: l.alight.lat, lon: l.alight.lon }, day, t, l.ref, 3, access, lid); if (deps.length) { l.schedule = { source: f.name, feed: f.id, access: access ? (f.hasAccess ? "yes" : "unknown") : null, deps: deps.map(d => ({ dep: hm(d.dep), arr: hm(d.arr), next: d.dep >= 86400 ? 1 : 0, head: d.head, trip: d.trip })), waitMin: Math.round((deps[0].dep - t) / 60) }; break; } }
         if (deps.length) { l.mins = Math.round((deps[0].arr - deps[0].dep) / 60); t = deps[0].arr; any = true; if (o.firstDep == null && firstTransit === l) o.firstDep = deps[0].dep; }
         else {
           all = false; t += (l.mins + (isCity(l.kind) ? 5 : 15)) * 60;

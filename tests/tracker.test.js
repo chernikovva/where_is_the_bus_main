@@ -8,7 +8,7 @@ const burgas = { lat: 42.4937, lon: 27.4721, r: 4000 }, pomorie = { lat: 42.5684
 
 describe("данни", () => {
   it("всяка линия има източник (OpenStreetMap или официален документ)", () => {
-    for (const r of app.routes) expect(r.source, r.name).toMatch(/openstreetmap\.org|ted\.europa\.eu|transportburgas\.bg|burgasbus\.info/);
+    for (const r of app.routes) expect(r.source, r.name).toMatch(/openstreetmap\.org|ted\.europa\.eu|transportburgas\.bg|burgasbus\.info|centralnaavtogara\.bg/);
   });
   it("спирките вървят напред по трасето", () => {
     for (const r of app.routes) for (let i = 1; i < r.stops.length; i++) expect(r.stops[i].along).toBeGreaterThanOrEqual(r.stops[i - 1].along);
@@ -24,10 +24,14 @@ describe("търсене на маршрут", () => {
   it("Бургас → Поморие намира междуградската линия", () => {
     const res = app.router.options(burgas, pomorie);
     expect(res.length).toBeGreaterThan(0);
-    expect(res[0].legs.find(l => l.type === "ride").name).toBe("Бургас – Поморие");
+    // директен междуградски автобус (линията може да е „Бургас – Поморие“ или по-дълга, която минава през Поморие)
+    const rides = res[0].legs.filter(l => l.type === "ride");
+    expect(rides.length).toBe(1);
+    expect(rides[0].kind).toMatch(/извънградска/);
   });
   it("в обратна посока намира обратната линия", () => {
-    expect(app.router.options(pomorie, burgas)[0].legs.find(l => l.type === "ride").name).toBe("Поморие – Бургас");
+    const r = app.router.options(pomorie, burgas)[0].legs.find(l => l.type === "ride");
+    expect(r.board.lat).toBeGreaterThan(r.alight.lat); // от Поморие (север) към Бургас (юг)
   });
   it("слизането е винаги след качването", () => {
     for (const o of app.router.options(burgas, pomorie)) for (const l of o.legs.filter(x => x.type === "ride")) expect(l.alight.idx).toBeGreaterThan(l.board.idx);
