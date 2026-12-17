@@ -181,3 +181,54 @@ describe("споделено пътуване", () => {
     expect((await call(`/api/share/${c.body.id}`)).status).toBe(404);
   });
 });
+
+describe("функции за провинцията", () => {
+  const rural = { name: "Средец", lat: 42.3460, lon: 27.1790 }, sofia = { name: "Сердика", lat: 42.6977, lon: 23.3219 };
+  it("сигнал от пътник: приема се извън големите градове, отказва се в София", async () => {
+    expect((await call("/api/report", "POST", { route: "OFF-TEST", type: "full", stop: rural, device: "d1" })).body.ok).toBe(true);
+    expect((await call("/api/report", "POST", { route: "OFF-TEST", type: "full", stop: sofia, device: "d2" })).status).toBe(400);
+    const r = await call("/api/reports?routes=OFF-TEST");
+    expect(r.body.reports["OFF-TEST"][0].type).toBe("full");
+  });
+  it("„не дойде“ се брои в точността на линията", async () => {
+    await call("/api/report", "POST", { route: "OFF-TEST2", type: "notcame", stop: rural, device: "d3" });
+    const r = await call("/api/reports?routes=OFF-TEST2");
+    expect(r.body.reliability["OFF-TEST2"].n).toBe(1);
+    expect(r.body.reliability["OFF-TEST2"].pct).toBe(0);
+  });
+  it("„Изчакай ме“ само до минута пеша от спирката", async () => {
+    const far = await call("/api/waitme", "POST", { route: "OFF-W", stop: rural, pos: { lat: rural.lat + 0.01, lon: rural.lon }, device: "w1" });
+    expect(far.status).toBe(400);
+    const near = await call("/api/waitme", "POST", { route: "OFF-W", stop: rural, pos: { lat: rural.lat + 0.0003, lon: rural.lon }, device: "w2" });
+    expect(near.body.ok).toBe(true);
+    expect((await call("/api/waitme?route=OFF-W")).body.length).toBe(1);
+  });
+  it("предложено разписание: само с профил и само извън големите градове", async () => {
+    expect((await call("/api/suggest", "POST", { stop: rural, times: "07:10" })).status).toBe(401);
+    const lg = await call("/api/login", "POST", { name: "test", password: process.env.TEST_PASSWORD || "noit2027" });
+    const h = { authorization: `Bearer ${lg.body.token}` };
+    expect((await call("/api/suggest", "POST", { stop: sofia, times: "07:10" }, h)).status).toBe(400);
+    const ok = await call("/api/suggest", "POST", { stop: rural, line: "Средец – Бургас", times: "06:40, 9.15 и 13:30", days: "1111100" }, h);
+    expect(ok.body.ok).toBe(true);
+    const list = (await call(`/api/suggest?lat=${rural.lat}&lon=${rural.lon}`)).body;
+    expect(list[0].times).toEqual(["06:40", "09:15", "13:30"]);
+  });
+  it("търсене до място без линия се брои в картата за общините", async () => {
+    await call("/api/plan?from=42.4937,27.4721,400&to=42.0480,27.6440,400");
+    const d = (await call("/api/demand")).body;
+    expect(d.cells.length).toBeGreaterThan(0);
+    expect(d.cells.every(c => !(Math.abs(c.lat - 42.5) < 0.08 && Math.abs(c.lon - 27.47) < 0.1))).toBe(true); // Бургас не се брои
+  });
+  it("вариантите носят точност, знак „извън града“ и колко курса остават днес", async () => {
+    const r = await call("/api/plan?from=42.5030,27.4581,400&to=42.3460,27.1790,400&at=2027-03-10T09:00");
+    const ride = r.body[0].legs.find(l => l.type === "ride");
+    expect(ride.rel).toBeTruthy();
+    expect(typeof ride.schedule.left).toBe("number");
+  });
+  it("курсът само в учебни дни излиза само в режим „ученик“", async () => {
+    const q = "/api/plan?from=42.5030,27.4581,400&to=42.6230,27.2930,400&at=2027-03-10T14:00";
+    const deps = r => r.body.flatMap(o => o.legs.filter(l => l.schedule).flatMap(l => l.schedule.deps.map(d => d.dep)));
+    expect(deps(await call(q))).not.toContain("14:15");
+    expect(deps(await call(q + "&pref=student"))).toContain("14:15");
+  });
+});

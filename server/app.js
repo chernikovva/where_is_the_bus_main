@@ -10,6 +10,7 @@ import { Simulator } from "./simulator.js";
 import { Router } from "./router.js";
 import { Users } from "./users.js";
 import { FeedStore, officialFeed } from "./gtfs.js";
+import { createExtras } from "./extras.js";
 import { walkPaths } from "./walk.js";
 import os from "node:os";
 import { kv, hasKV } from "./kv.js";
@@ -49,7 +50,7 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
   const isCity = k => /градска|трамвай|тролейбус|метро/.test(k || "");
 
   // към всеки вариант: истинските часове на влаковете и автобусите (където има разписание), закъснения на влаковете
-  async function addSchedules(options, start = null, access = false) {
+  async function addSchedules(options, start = null, access = false, school = false) {
     const now = start ? start.sec : sofiaNow(), day = start ? start.day : sofiaDay();
     const isNow = !start;
     const tf = feeds.trains;
@@ -81,7 +82,10 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
         // (един превозвач кара през селата, друг е експрес, но пътникът хваща първия)
         const off = String(l.route).startsWith("OFF-"), here = feeds.forPoint(l.board);
         const tries = off ? [...here.filter(f => f.lines?.size).map(f => [f, null]), ...here.map(f => [f, l.route])] : here.map(f => [f, l.route]);
-        for (const [f, lid] of tries) { deps = f.nextDirect({ name: l.board.name, lat: l.board.lat, lon: l.board.lon }, { name: l.alight.name, lat: l.alight.lat, lon: l.alight.lon }, day, t, l.ref, 3, access, lid); if (deps.length) { l.schedule = { source: f.name, feed: f.id, access: access ? (f.hasAccess ? "yes" : "unknown") : null, deps: deps.map(d => ({ dep: hm(d.dep), arr: hm(d.arr), next: d.dep >= 86400 ? 1 : 0, head: d.head, trip: d.trip })), waitMin: Math.round((deps[0].dep - t) / 60) }; break; } }
+        for (const [f, lid] of tries) { deps = f.nextDirect({ name: l.board.name, lat: l.board.lat, lon: l.board.lon }, { name: l.alight.name, lat: l.alight.lat, lon: l.alight.lon }, day, t, l.ref, 3, access, lid, school); if (deps.length) {
+          // колко курса остават днес (за „последен курс“)
+          const left = deps[0].dep < 86400 ? f.nextDirect({ name: l.board.name, lat: l.board.lat, lon: l.board.lon }, { name: l.alight.name, lat: l.alight.lat, lon: l.alight.lon }, day, deps[0].dep, l.ref, 60, access, lid, school, 86400 - deps[0].dep - 1).length : 0;
+          l.schedule = { source: f.name, feed: f.id, access: access ? (f.hasAccess ? "yes" : "unknown") : null, left, deps: deps.map(d => ({ dep: hm(d.dep), arr: hm(d.arr), next: d.dep >= 86400 ? 1 : 0, school: d.school, head: d.head, trip: d.trip })), waitMin: Math.round((deps[0].dep - t) / 60) }; break; } }
         if (deps.length) { l.mins = Math.round((deps[0].arr - deps[0].dep) / 60); t = deps[0].arr; any = true; if (o.firstDep == null && firstTransit === l) o.firstDep = deps[0].dep; }
         else {
           all = false; t += (l.mins + (isCity(l.kind) ? 5 : 15)) * 60;
@@ -161,6 +165,7 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
   settlements.push({ n: "Слънчев бряг", t: "к.к.", k: "town", lat: 42.6913, lon: 27.7065, o: "Бургас", p: 5000 });
   const norm = x => x.toLowerCase().replace(/ё/g, "е").trim();
   for (const x of settlements) x.q = norm(x.n);
+  const extras = createExtras({ settlements });
 
   // мрежа от спирки за бързо търсене по разстояние
   const CELL = 500;
@@ -183,6 +188,18 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
   };
 
   const tracker = new Tracker(routes);
+  // точност на линиите: истински автобус (с истински телефони), спрял на спирка → закъснение спрямо разписанието
+  tracker.onServe = (l, v, idx, t, real) => {
+    if (!real || v.kind !== "bus" || idx >= l.stops.length - 1) return;
+    const a = l.stops[idx], b = l.stops[Math.min(idx + 2, l.stops.length - 1)];
+    for (const f of feeds.forPoint(a)) {
+      const deps = f.nextDirect({ name: a.name, lat: a.lat, lon: a.lon }, { name: b.name, lat: b.lat, lon: b.lon }, sofiaDay(), t - 3600, l.ref, 8, false, l.id, true, 7200);
+      if (!deps.length) continue;
+      const near = deps.reduce((x, d) => Math.abs(d.dep - t) < Math.abs(x.dep - t) ? d : x);
+      if (Math.abs(near.dep - t) <= 3600) extras.recordDelay(l.id, Math.round((t - near.dep) / 60)).catch(() => {});
+      return;
+    }
+  };
   const sim = new Simulator(routes);
   sim.t = sofiaNow();
   const state = { speed: 1, nextUpdate: sim.t + 10 };
@@ -287,6 +304,9 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
 
   const json = (res, obj, code = 200) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
   const body = req => new Promise((ok, bad) => { let s = ""; req.on("data", c => { s += c; if (s.length > 2e5) req.destroy(); }); req.on("end", () => { try { ok(JSON.parse(s || "{}")); } catch (e) { bad(e); } }); });
+  const bigBody = req => new Promise((ok, bad) => { let s = ""; req.on("data", c => { s += c; if (s.length > 6e5) req.destroy(); }); req.on("end", () => { try { ok(JSON.parse(s || "{}")); } catch (e) { bad(e); } }); });
+  // цена на билета от официалното разписание (засега: от началната спирка, напр. Централна автогара София)
+  const addPrices = list => { for (const o of list) for (const l of o.legs) if (l.type === "ride") { const r = byId.get(l.route); const pr = r?.prices; if (pr && l.board.idx === 0 && pr[l.alight.idx] != null) l.price = pr[l.alight.idx]; } };
   const pt = s => { const [lat, lon, r] = String(s || "").split(",").map(Number); return Number.isFinite(lat) && Number.isFinite(lon) ? { lat, lon, r: Math.min(5000, Math.max(150, r || 400)) } : null; };
 
   let stopsIndex = null;
@@ -306,6 +326,13 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
     const p = url.pathname;
     if (!p.startsWith("/api/")) return next ? next() : false;
     try {
+      const ip = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "?").split(",")[0].trim();
+      if (["/api/demand", "/api/reports", "/api/report", "/api/suggest", "/api/stopinfo", "/api/waitme"].includes(p)) {
+        const tok = (req.headers.authorization || "").replace(/^Bearer /, "");
+        if (p === "/api/suggest" && req.method === "POST") await users.sync();
+        const r = await extras.handle(p, url, req, res, { json, body: bigBody, ip, who: () => users.who(tok) });
+        if (r !== null) return r;
+      }
       if (p === "/api/plan") {
         const from = pt(url.searchParams.get("from")), to = pt(url.searchParams.get("to"));
         if (!from || !to) return json(res, { error: "Изберете откъде и докъде" }, 400);
@@ -316,24 +343,25 @@ export function createApp({ autoStart = true, serverless = false } = {}) {
         const start = at ? { day: Date.UTC(+at[1], +at[2] - 1, +at[3]) / 864e5, sec: +at[4] * 3600 + +at[5] * 60 } : null;
         // предпочитания: lesswalk (по-малко ходене), notransfer (без прекачване), notrain (без влак), access (достъпност)
         const pref = new Set((url.searchParams.get("pref") || "").split(",").filter(Boolean));
-        const access = pref.has("access");
+        const access = pref.has("access"), school = pref.has("student");
+        const finish = async r => { addPrices(r); try { await extras.annotate(r); await extras.logDemand(from, to, r, ip); } catch { /* допълнителните данни не спират търсенето */ } return json(res, r); };
         const prefs = { walk: pref.has("lesswalk") ? 2.5 : access ? 1.8 : 1, board: pref.has("notransfer") ? 2400 : access ? 300 : 0, noTrain: pref.has("notrain") };
         const base = router.options(from, to, 3, prefs);
         if (autoStart) await walkPaths(base, 1.2); // пеша по улиците, не направо през сградите
         const clone = () => JSON.parse(JSON.stringify(base));
-        if (!start || mode === "dep") return json(res, await addSchedules(clone(), start, access));
+        if (!start || mode === "dep") return finish(await addSchedules(clone(), start, access, school));
         // „пристигане до“: търсим тръгване, при което пристигаме навреме, възможно най-късно
         const target = start.sec;
         let dep = target - Math.max(...base.map(o => o.mins)) * 60 - 600, out = [];
         for (let k = 0; k < 4; k++) {
-          const r = await addSchedules(clone(), { day: start.day, sec: dep }, access);
+          const r = await addSchedules(clone(), { day: start.day, sec: dep }, access, school);
           const ok = r.filter(o => o.end <= target);
           if (ok.length) out = ok;
           const lateBy = Math.min(...r.map(o => o.end)) - target;
           if (lateBy > 0) dep -= lateBy + 300; else if (ok.length && k > 0) break; else dep += Math.min(1800, -lateBy - 120);
         }
-        if (!out.length) out = await addSchedules(clone(), { day: start.day, sec: target - Math.max(...base.map(o => o.mins)) * 60 - 3600 }, access);
-        return json(res, out.sort((a, b) => b.end - a.end || a.mins - b.mins));
+        if (!out.length) out = await addSchedules(clone(), { day: start.day, sec: target - Math.max(...base.map(o => o.mins)) * 60 - 3600 }, access, school);
+        return finish(out.sort((a, b) => b.end - a.end || a.mins - b.mins));
       }
       if (p === "/api/feeds") return json(res, feeds.list());
       // спирки в видимата част на картата (само при голямо приближение)

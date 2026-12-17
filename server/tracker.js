@@ -269,6 +269,7 @@ export class Tracker {
       if (v.stoppedSince === null) v.stoppedSince = t;
       if (t - v.stoppedSince >= 10 && !v.stopsServed.has(near)) {
         v.stopsServed.add(near); v.stopTimes[near] = t; v.skipped.delete(near);
+        if (this.onServe) try { this.onServe(l, v, near, t, [...v.members.keys()].some(id => this.devices.get(id)?.real)); } catch { /* */ }
         this.updatePace(l, v);
         if (near === l.stops.length - 1 && v.kind === "bus") this.onArrived(l, v, t);
       }

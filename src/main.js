@@ -2,6 +2,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import "./style.css";
 import maplibregl from "maplibre-gl";
 import { modeIcon, modeOf, MODES, uiIcon } from "./icons.js";
+import { outsideBig } from "./regions.js";
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -392,6 +393,15 @@ async function stopBoard([lon, lat], name) {
     <div class="hint">${b?.source ? `${L("Разписание", "Timetable")}: ${esc(b.source)}${b.live ? " · " + L("със закъсненията на живо", "with live delays") : ""}` : L("Ориентировъчно: за тази спирка няма официално разписание.", "Estimated: there is no official timetable for this stop.")}</div>
     <div class="cp"><div><button data-w="from">${L("Оттук", "From here")}</button><button data-w="to">${L("Дотук", "To here")}</button></div></div>`;
   el.querySelectorAll("button").forEach(bt => bt.onclick = ev => { ev.stopPropagation(); clickPop?.remove(); clickPop = null; choose(bt.dataset.w, { label: b?.stop || name, lat, lon }); });
+  // извън големите градове: разписания от пътници; при включена настройка: снимки и описание на спирката
+  const stop = { name: b?.stop || name, lat, lon };
+  const extra = (outsideBig(stop) ? await suggestList(lat, lon) + `<button class="link" data-sg="1">${L("Предложи разписание", "Suggest a timetable")}</button>` : "") + (X().stopInfo ? await stopInfoHtml(lat, lon) + `<button class="link" data-si="1">${L("Добави снимка или описание", "Add a photo or description")}</button>` : "");
+  if (extra && el.isConnected) {
+    el.insertAdjacentHTML("beforeend", `<div class="sextra">${extra}</div>`);
+    el.querySelector("[data-sg]")?.addEventListener("click", ev => { ev.stopPropagation(); suggestForm(stop); });
+    el.querySelector("[data-si]")?.addEventListener("click", ev => { ev.stopPropagation(); stopInfoForm(stop); });
+    el.querySelectorAll("[data-conf]").forEach(x => x.addEventListener("click", async ev => { ev.stopPropagation(); const r = await call("/api/suggest", "POST", { confirm: x.dataset.conf, key: `${Math.round(lat * 1000)},${Math.round(lon * 1000)}` }); toast(r.error || L("Благодарим за потвърждението.", "Thanks for confirming.")); }));
+  }
 }
 
 // ---------- Пеша по улиците ----------
@@ -423,24 +433,32 @@ async function search() {
   stopTrip();
   $("content").innerHTML = `<div class="loading"><span class="spin"></span> ${L("Търсене на маршрут…", "Finding a route…")}</div>`;
   const q = p => `${p.lat.toFixed(5)},${p.lon.toFixed(5)},400`;
-  const tq = (when.mode === "now" ? "" : `&at=${when.at}&mode=${when.mode}`) + (prefs().size ? `&pref=${[...prefs()].join(",")}` : "");
+  const pf = new Set(prefs()); if (X().student) pf.add("student");
+  const tq = (when.mode === "now" ? "" : `&at=${when.at}&mode=${when.mode}`) + (pf.size ? `&pref=${[...pf].join(",")}` : "");
   options = await fetch(`/api/plan?from=${q(place.from)}&to=${q(place.to)}&fl=${encodeURIComponent(place.from.label)}&tl=${encodeURIComponent(place.to.label)}${tq}`).then(r => r.json()).catch(() => ({ error: L("Няма връзка със сървъра. Проверете интернета и опитайте пак.", "No connection to the server. Check your internet and try again.") }));
   history.replaceState(null, "", `#${encodeURIComponent(JSON.stringify([place.from, place.to]))}`);
-  if (options.error) return ($("content").innerHTML = `<div class="note">${esc(options.error)}</div>`);
+  let offNote = "";
+  if (options.error) {
+    const off = offlineFallback();
+    if (off?.hit) { options = off.hit.options; offNote = `<div class="note">${L(`Офлайн: показва се маршрут, запазен на ${new Date(off.hit.at).toLocaleString("bg-BG")}. Часовете може да са се променили.`, `Offline: showing a route saved on ${new Date(off.hit.at).toLocaleString("en-GB")}. Times may have changed.`)}</div>`; }
+    else return ($("content").innerHTML = `<div class="note">${esc(options.error)}</div>${off?.all.length ? `<p class="hint">${L("Запазени маршрути без интернет:", "Routes saved for offline use:")}</p>${off.all.map((x, i) => `<button class="linkrow" data-off="${i}">${esc(x.from.label)} → ${esc(x.to.label)}</button>`).join("")}` : ""}`, document.querySelectorAll("[data-off]").forEach(b => b.onclick = () => { const x = off.all[+b.dataset.off]; place.from = x.from; place.to = x.to; $("from").value = x.from.label; $("to").value = x.to.label; drawEnds(); search(); }));
+  } else offlineSave(options);
   fixWalks(options);
   const saveBtn = me ? `<button class="link" id="saveRoute">${uiIcon("starOff", 18)} ${L("Запази маршрута", "Save route")}</button>` : "";
-  $("content").innerHTML = `<div class="res-head"><span>${options.length} ${options.length === 1 ? L("вариант", "option") : L("варианта", "options")}${when.mode !== "now" ? ` · ${whenLabel()}` : ""}</span>${saveBtn}</div>` + options.map((o, i) => `
+  $("content").innerHTML = offNote + cardReminder() + lastBusBanner(options) + `<div class="res-head"><span>${options.length} ${options.length === 1 ? L("вариант", "option") : L("варианта", "options")}${when.mode !== "now" ? ` · ${whenLabel()}` : ""}</span>${saveBtn}</div>` + options.map((o, i) => `
     <button class="opt" data-i="${i}">
       <div class="opt-top"><b>${fmtMin(o.mins)}</b>${o.arrive ? `<em class="when">${o.leaveNext ? L("утре ", "tomorrow ") : ""}${o.leave || o.depart} → ${o.arriveNext && !o.leaveNext ? L("утре ", "tomorrow ") : ""}${o.arrive}</em>` : ""}<span>${o.transfers ? `${o.transfers} ${o.transfers === 1 ? L("прекачване", "transfer") : L("прекачвания", "transfers")}` : L("без прекачване", "direct")}</span></div>
       <div class="chips">${o.legs.map(chip).join("<i>›</i>")}</div>
       ${strip(o)}
       ${o.gapKm ? `<div class="warn">${uiIcon("warn", 16)} ${o.gapKm} ${L("км без обществен транспорт", "km without public transport")}</div>` : ""}
+      ${optExtras(o)}
     </button>`).join("");
   $("content").insertAdjacentHTML("beforeend", `<div class="pager"><button class="btn ghost" id="earlier">← ${L("По-рано", "Earlier")}</button><button class="btn ghost" id="later">${L("Следващ курс", "Next departure")} →</button></div>`);
   $("earlier").onclick = () => shiftTime(-30);
   $("later").onclick = () => { const f = options.map(o => o.firstDep).filter(x => x != null); f.length ? setWhen("dep", atFromSec(Math.min(...f) + 60)) : shiftTime(20); };
   $("content").querySelectorAll(".opt").forEach(b => b.onclick = () => openTrip(options[+b.dataset.i]));
   const sb = $("saveRoute"); if (sb) sb.onclick = saveRoute;
+  const pb = $("planB"); if (pb) pb.onclick = () => { const f = options.map(o => o.firstDep).filter(x => x != null); setWhen("dep", atFromSec((f.length ? Math.min(...f) : 0) + 60)); toast(L("Показват се вариантите, ако изпуснеш последния курс.", "Showing options in case you miss the last departure.")); };
   if (options[0]) drawTrip(options[0], true); else clearTrip();
 }
 const shortName = n => String(n || "").replace(/^(Автобус|Тролейбус|Трамвай)\s+\S+:?\s*/i, "").replace(/^Метролиния\s+/i, "").replace(/\s*\(след .*?\)$/, "") || n;
@@ -514,6 +532,8 @@ function onPos(p) {
   const d = Math.hypot((l.alight.lat - lat) * 110540, (l.alight.lon - lon) * 81800);
   // будилник: за градски линии около 600 м преди спирката, за влак и извънградски около 2 км
   const near = l.type === "train" || !/градска|трамвай|тролейбус|метро/.test(l.kind || "") ? 2000 : 600;
+  waitBox();
+  if (d < near && d >= 150) say(L(`Следващата спирка е вашата: ${l.alight.name}`, `Your stop is next: ${l.alight.name}`), `near-${active}-${l.alight.name}`);
   if (alarmOn && !alarmFired && d < near && d >= 150) { alarmFired = true; wakeUp(l); }
   if (d < 150) nextLeg(true);
 }
@@ -534,6 +554,7 @@ function startRiding(l) {
     if (!riding || !lastPos || Date.now() - lastPos.t > 30000) return;
     try { riding.res = await fetch("/api/ping", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ device: riding.device, lat: lastPos.lat, lon: lastPos.lon, acc: lastPos.acc, line: riding.line }) }).then(r => r.json()); } catch { /* без връзка */ }
     const st = $("rideStat"); if (st) st.innerHTML = rideText();
+    if (riding && (riding.n = (riding.n || 0) + 1) % 3 === 1) pollWaiting();
   };
   riding.timer = setInterval(send, 5000); send();
   renderTrip();
@@ -542,6 +563,7 @@ function stopRiding() { if (riding) clearInterval(riding.timer); riding = null; 
 
 // будилникът: вибрация, звук и голямо съобщение на екрана
 function wakeUp(l) {
+  say(L(`Наближаваш. Слизаш на ${l.alight.name}`, `Almost there. Get off at ${l.alight.name}`));
   try { navigator.vibrate?.([500, 200, 500, 200, 900]); } catch { /* */ }
   try {
     const ac = new (window.AudioContext || window.webkitAudioContext)();
@@ -579,8 +601,10 @@ function renderTrip() {
         <div class="leg-name">${l.ref && l.type !== "train" ? `<em style="background:${MODES[modeOf(l)].color}">${esc(l.ref)}</em>` : ""}<b>${esc(name)}</b>${done ? ` <span class="done">✓ ${L("взет", "done")}</span>` : ""}</div>
         <div class="hint">${l.type === "train" ? (l.timetable ? L("БДЖ · по разписание", "BDZ · scheduled") : L("влак (БДЖ) · няма влак в следващите 24 ч по разписание", "train (BDZ) · no scheduled train in the next 24 h")) : esc(kindName(l.kind))}${l.network ? " · " + esc(l.network) : ""}</div>
         ${l.type === "ride" && /извънградска|международна/.test(l.kind || "") ? `<div class="prov small">${uiIcon("village", 18)} ${l.schedule ? L("Междуградска линия с официално разписание. Пътниците в автобуса могат да покажат дали закъснява.", "Intercity line with an official timetable. Passengers on board can show if it is late.") : L("Междуградска линия без разписание в интернет. Ако си в автобуса, натисни „Качих се“: така хората по спирките ще видят кога идва.", "Intercity line with no timetable online. If you are on board, press “I'm on board”: people at the stops will see when it is coming.")}</div>` : ""}
+        ${l.type === "ride" ? relLine(l) : ""}${l.type === "ride" && l.schedule?.deps[0]?.school ? `<div class="tag on">${L("курс само в учебни дни", "school-day departure")}</div>` : ""}
+        ${l.type === "ride" ? reportBox(l, i) : ""}${l.type === "ride" && !l.schedule && outsideBig(l.board) ? `<button class="link" data-sug="${i}">${L("Знаеш часовете на тази линия? Предложи разписание", "Know this line's times? Suggest a timetable")}</button>` : ""}
         ${l.type === "train" && l.timetable ? trainBoard(l.timetable) : ""}${l.type === "ride" && l.schedule && !isActive ? busBoard(l.schedule) : ""}${l.type === "ride" && prefs().has("access") ? `<div class="hint">${l.schedule?.access === "yes" ? L("♿ курс с достъп за инвалидна количка", "♿ wheelchair accessible trip") : L("Няма данни дали превозното средство е достъпно за количка.", "No data on wheelchair access for this vehicle.")}</div>` : ""}
-        ${isActive ? `<div class="livebox" id="livebox">${l.type === "train" ? trainLive(l) : `<span class="spin"></span> ${L("Търсене на автобуса на живо…", "Looking for the vehicle live…")}`}</div>
+        ${isActive ? `<div id="waitBox"></div><div class="livebox" id="livebox">${l.type === "train" ? trainLive(l) : `<span class="spin"></span> ${L("Търсене на автобуса на живо…", "Looking for the vehicle live…")}`}</div>
           <div class="row">${transitIdx(o).length > 1 && active !== transitIdx(o).slice(-1)[0] ? `<button class="btn" id="nextBtn">${L("Слязох, следващото →", "Got off, next →")}</button>` : `<button class="btn" id="nextBtn">${L("Пристигнах ✓", "Arrived ✓")}</button>`}${l.type === "ride" && when.mode === "now" ? `<button class="btn ghost${riding ? " on" : ""}" id="rideBtn" title="${L("Телефонът ти изпраща анонимни точки, докато си в автобуса. Така другите виждат къде е автобусът.", "Your phone sends anonymous points while you are on board, so others can see where the bus is.")}">${uiIcon("phone", 18, riding ? "#1f7a3a" : undefined)} ${riding ? L("Споделяш анонимно · спри", "Sharing anonymously · stop") : L("Качих се · помогни на другите", "I'm on board · help others")}</button>` : ""}<button class="btn ghost${alarmOn ? " on" : ""}" id="alarmBtn" title="${L("Телефонът вибрира и звъни, когато наближите спирката за слизане", "The phone vibrates and rings when you get close to your stop")}">${uiIcon("bell", 18, alarmOn ? "#d62828" : undefined)} ${alarmOn ? L("Ще те събудя", "Alarm on") : L("Събуди ме преди слизане", "Wake me before my stop")}</button>${l.type === "ride" && "Notification" in window ? `<button class="btn ghost" id="notifyBtn">${uiIcon("bell", 18)} ${L("3 мин преди", "3 min before")}</button>` : ""}</div>` : ""}
         <div class="leg-meta">${L("Качване", "Board")}: <b>${esc(l.board.name)}</b> · ${L("Слизане", "Get off")}: <b>${esc(l.alight.name)}</b><br>${l.stops} ${l.stops === 1 ? L("спирка", "stop") : L("спирки", "stops")} · ${l.km} ${L("км", "km")} · ${fmtMin(l.mins)}</div>
         <details><summary>${L("Спирки", "Stops")}</summary><ol>${l.stopList.map(s => `<li>${esc(s)}</li>`).join("")}</ol></details>`, `ride${isActive ? " active" : ""}${done ? " done" : ""}`);
@@ -590,6 +614,9 @@ function renderTrip() {
   html += `<div class="row share"><button class="btn ghost${shareId ? " on" : ""}" id="liveShareBtn">${uiIcon("user", 18)} ${shareId ? L("Споделяш на живо", "Sharing live") : L("Сподели пътуването на живо", "Share trip live")}</button><button class="btn ghost" id="shareBtn">${uiIcon("link", 18)} ${L("Сподели маршрута", "Share route")}</button>${me ? `<button class="btn ghost" id="saveRoute2">${uiIcon("starOff", 18)} ${L("Запази", "Save")}</button>` : ""}</div>`;
   $("content").innerHTML = html;
   $("back").onclick = () => { stopTrip(); search(); };
+  $("content").querySelectorAll("[data-rep]").forEach(b => b.onclick = () => sendReport(cur.legs[+b.dataset.leg], b.dataset.rep));
+  $("content").querySelectorAll("[data-sug]").forEach(b => b.onclick = () => { const l = cur.legs[+b.dataset.sug]; suggestForm({ name: l.board.name, lat: l.board.lat, lon: l.board.lon }); });
+  waitBox();
   const nb = $("nextBtn"); if (nb) nb.onclick = () => nextLeg();
   const rb = $("rideBtn"); if (rb) rb.onclick = () => riding ? stopRiding() : startRiding(cur.legs[active]);
   if (riding && $("livebox")) $("livebox").insertAdjacentHTML("afterend", `<div class="ridestat" id="rideStat">${rideText()}</div>`);
@@ -653,6 +680,7 @@ function renderLive(l) {
   // ако има официално разписание и симулираният автобус е много по-далеч от следващия курс, по-вярно е разписанието
   const scMin = a && a.schedule ? minsUntil(a.schedule.deps[0].dep) : null;
   if (first && !(scMin != null && scMin >= 0 && first.mins > scMin + 5)) {
+    if (first.mins <= 1) say(L("Автобусът идва", "Your bus is arriving"), `bus-${active}-${l.board.name}`);
     box.className = "livebox ok";
     box.innerHTML = `${demo}<div class="big">${first.mins <= 0 ? L("Идва сега", "Arriving now") : L(`след ${first.mins} мин`, `in ${first.mins} min`)}</div>
       <div>${L("до", "to")} „${esc(l.board.name)}“ ${L("около", "around")} ${first.eta}${first.stopsAway ? ` · ${first.stopsAway} ${first.stopsAway === 1 ? L("спирка преди вас", "stop away") : L("спирки преди вас", "stops away")}` : ""} · ${first.km} ${L("км", "km")}</div>
@@ -681,6 +709,206 @@ function renderLive(l) {
   else removeBus();
   const ov = a?.official?.list?.find(x => x.lat != null);
   if (ov) setOfficial([ov.lon, ov.lat], offHtml(modeOf(l), `${Math.max(0, minsUntil(ov.eta))}′`)); else setOfficial(null);
+}
+
+// ---------- Допълнителни функции за пътниците от провинцията ----------
+// Включват се от настройките (освен точността, сигналите, картата за общините и „Предложи разписание“).
+// Сигналите, „Предложи разписание“ и „Изчакай ме“ работят само извън големите градове (src/regions.js).
+const X = () => settings.x || {};
+const EXTRA_OPTS = () => [
+  ["lastBus", L("Предупреждение за последния курс", "Warning about the last departure")],
+  ["prices", L("Цена на билета и сравнение с кола", "Ticket price and comparison with a car")],
+  ["offline", L("Офлайн режим (последните маршрути без интернет)", "Offline mode (recent routes without internet)")],
+  ["voice", L("Гласови съобщения и вибрация", "Voice announcements and vibration")],
+  ["stopInfo", L("Снимки и описание на спирките", "Stop photos and descriptions")],
+  ["student", L("Режим „ученик“ (курсове в учебни дни)", "Student mode (school-day departures)")]
+];
+const km2 = (a, b) => Math.hypot((a.lat - b.lat) * 110.54, (a.lon - b.lon) * 111.32 * Math.cos(a.lat * Math.PI / 180));
+const eur = v => `${v.toFixed(2).replace(".", ",")} €`;
+function modalHtml(html) { $("modalBody").innerHTML = html; $("modal").classList.remove("hidden"); }
+function closeModal() { $("modal").classList.add("hidden"); $("modalBody").innerHTML = ""; }
+
+// 8. глас и вибрация
+const spoken = new Set();
+function say(text, key) {
+  if (!X().voice || (key && spoken.has(key))) return;
+  if (key) spoken.add(key);
+  try { navigator.vibrate?.([300, 150, 300]); } catch { /* */ }
+  try { const u = new SpeechSynthesisUtterance(text); u.lang = settings.lang === "en" ? "en-GB" : "bg-BG"; u.rate = .95; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch { /* */ }
+}
+
+// 4 и 5: допълнителни редове в картата на варианта
+function optExtras(o) {
+  let h = "";
+  const first = o.legs.find(l => l.type === "ride" || l.type === "train");
+  if (X().lastBus && first?.schedule && first.schedule.left === 0 && !first.schedule.deps[0].next) h += `<div class="warn last">${uiIcon("recent", 16)} ${L(`Последен курс за днес: ${first.schedule.deps[0].dep}`, `Last departure today: ${first.schedule.deps[0].dep}`)}</div>`;
+  if (X().prices) {
+    const rides = o.legs.filter(l => l.type === "ride" || l.type === "train");
+    const known = rides.filter(l => l.price != null), sum = known.reduce((a, l) => a + l.price, 0);
+    const kmT = rides.reduce((a, l) => a + (l.km || km2(l.board, l.alight) * 1.25), 0) + o.legs.filter(l => l.type === "gap").reduce((a, l) => a + l.m / 1000, 0);
+    const fuel = +settings.fuel;
+    const car = fuel ? kmT * 6.5 / 100 * fuel : null;
+    // ориентировъчни средни стойности: кола 0,17 кг CO₂/км; автобус 0,04 и влак 0,03 кг на пътник/км
+    const co2T = rides.reduce((a, l) => a + (l.km || km2(l.board, l.alight) * 1.25) * (l.type === "train" ? .03 : .04), 0), co2C = kmT * .17;
+    h += `<div class="money">${rides.length ? (known.length ? `${L("Билет", "Ticket")}: <b>${eur(sum)}</b>${known.length < rides.length ? ` <span class="sub">${L("+ части без известна цена", "+ parts with unknown price")}</span>` : ""}` : `${L("Цена на билета: няма данни", "Ticket price: no data")}`) : ""}
+      ${car != null ? ` · ${L("с кола", "by car")} ~${eur(car)} ${L("гориво", "fuel")} (${Math.round(kmT)} ${L("км", "km")})` : ` · <span class="sub">${L("въведи цена на горивото в настройките", "set the fuel price in settings")}</span>`}
+      ${rides.length ? `<br><span class="sub">CO₂ ${L("ориентировъчно", "approx.")}: ${co2T.toFixed(1).replace(".", ",")} ${L("кг", "kg")} ${L("с транспорт", "by transit")} / ${co2C.toFixed(1).replace(".", ",")} ${L("кг", "kg")} ${L("с кола", "by car")}</span>` : ""}</div>`;
+  }
+  return h;
+}
+// 4. голямо предупреждение над вариантите, ако последният курс тръгва скоро
+function lastBusBanner(list) {
+  if (!X().lastBus || when.mode !== "now") return "";
+  for (const o of list) {
+    const f = o.legs.find(l => l.type === "ride" || l.type === "train");
+    const d = f?.schedule?.deps[0];
+    if (f?.schedule && f.schedule.left === 0 && d && !d.next) {
+      const m = minsUntil(d.dep);
+      if (m >= 0 && m <= 90) return `<div class="lastbus">${uiIcon("warn", 20, "#b45309")} <div><b>${L(`Последният курс за днес тръгва след ${m} мин (${d.dep})`, `The last departure today leaves in ${m} min (${d.dep})`)}</b><br><span class="sub">${esc(f.board.name)} · ${esc(shortName(f.name))}</span></div><button class="btn ghost" id="planB">${L("План Б", "Plan B")}</button></div>`;
+    }
+  }
+  return "";
+}
+
+// 2 и 3: точност и сигнали за линията в изгледа на пътуването
+const REP = () => ({ notcame: L("не дойде", "did not come"), full: L("пълен е", "is full"), nostop: L("не спря", "did not stop") });
+function relLine(l) {
+  const r = l.rel || { n: 0 };
+  return r.n >= 5 && r.pct != null ? `<div class="rel">${L(`Точност: навреме в <b>${r.pct}%</b> (${r.n} наблюдения от пътници)`, `Reliability: on time <b>${r.pct}%</b> (${r.n} passenger observations)`)}</div>`
+    : `<div class="rel sub">${L(`Точност: още няма достатъчно наблюдения от пътници (${r.n || 0}).`, `Reliability: not enough passenger observations yet (${r.n || 0}).`)}</div>`;
+}
+function reportBox(l, i) {
+  if (!l.outside) return "";
+  const list = (l.reports || []).slice(0, 3).map(r => `<li>${r.ago < 1 ? L("Току-що", "Just now") : L(`Преди ${r.ago} мин`, `${r.ago} min ago`)}: ${L("автобусът", "the bus")} <b>${REP()[r.type]}</b>${r.stop ? ` (${esc(r.stop)})` : ""}</li>`).join("");
+  return `<div class="reports">${list ? `<ul>${list}</ul>` : ""}<div class="rbtns"><span class="sub">${L("Сигнал за другите:", "Tell others:")}</span>${Object.entries(REP()).map(([k, n]) => `<button class="mini" data-rep="${k}" data-leg="${i}">${n}</button>`).join("")}</div></div>`;
+}
+async function sendReport(l, type) {
+  const r = await fetch("/api/report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ route: l.route, type, stop: { name: l.board.name, lat: l.board.lat, lon: l.board.lon }, device: deviceId() }) }).then(x => x.json()).catch(() => ({ error: L("Няма връзка.", "No connection.") }));
+  if (r.error) return toast(r.error);
+  toast(L("Благодарим! Сигналът се вижда от другите пътници 3 часа.", "Thanks! Other passengers will see it for 3 hours."));
+  const q = await fetch(`/api/reports?routes=${encodeURIComponent(l.route)}`).then(x => x.json()).catch(() => null);
+  if (q) { l.reports = q.reports[l.route] || []; if (q.reliability[l.route]) l.rel = q.reliability[l.route]; renderTrip(); }
+}
+const deviceId = () => { let d = store.get("kr-dev", null); if (!d) { d = Math.random().toString(36).slice(2, 12); store.set("kr-dev", d); } return d; };
+
+// 11. „Изчакай ме“: бутонът се показва само когато си до 1 минута пеша от спирката и извън големите градове
+function waitBox() {
+  const el = $("waitBox"); if (!el) return;
+  const l = cur?.legs[active];
+  const ok = l && l.type === "ride" && when.mode === "now" && !riding && outsideBig(l.board) && lastPos && Date.now() - lastPos.t < 30000 && km2(lastPos, l.board) * 1000 - Math.min(40, lastPos.acc || 0) <= 75;
+  el.innerHTML = ok ? `<button class="btn warnbtn" id="waitBtn">${uiIcon("bell", 18)} ${L("Изчакай ме · идвам до минута", "Wait for me · I'm a minute away")}</button>` : "";
+  if (ok) $("waitBtn").onclick = async () => {
+    const r = await fetch("/api/waitme", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ route: l.route, idx: l.board.idx, stop: { name: l.board.name, lat: l.board.lat, lon: l.board.lon }, pos: { lat: lastPos.lat, lon: lastPos.lon }, acc: lastPos.acc, device: deviceId() }) }).then(x => x.json()).catch(() => ({ error: L("Няма връзка.", "No connection.") }));
+    toast(r.error || L("Пътниците в автобуса виждат, че идваш.", "Passengers on the bus can see you are coming."));
+  };
+}
+// пътниците в автобуса виждат кой чака
+async function pollWaiting() {
+  if (!riding) return;
+  const list = await fetch(`/api/waitme?route=${encodeURIComponent(riding.line)}`).then(r => r.json()).catch(() => []);
+  const st = $("rideStat"); if (!st) return;
+  st.querySelector(".waiting")?.remove();
+  if (list.length) { st.insertAdjacentHTML("beforeend", `<div class="waiting">${list.map(w => L(`Пътник идва към спирка „${esc(w.stop)}“ (преди ${w.ago} мин). Кажете на шофьора.`, `A passenger is coming to „${esc(w.stop)}“ (${w.ago} min ago). Tell the driver.`)).join("<br>")}</div>`); say(L(`Пътник идва към спирка ${list[0].stop}`, `A passenger is coming to ${list[0].stop}`), `wait-${list[0].stop}-${list[0].ago}`); }
+}
+
+// 6. „Предложи разписание“ (извън големите градове)
+function suggestForm(stop) {
+  if (!me) { toast(L("Влезте в профила си, за да предложите разписание.", "Log in to suggest a timetable.")); return openProfile(); }
+  const days = [L("пн", "Mo"), L("вт", "Tu"), L("ср", "We"), L("чт", "Th"), L("пт", "Fr"), L("сб", "Sa"), L("нд", "Su")];
+  modalHtml(`<h3>${L("Предложи разписание", "Suggest a timetable")}</h3><p class="hint">${L(`Спирка: <b>${esc(stop.name)}</b>. Препиши часовете от табелата на спирката или автогарата. Предложението се вижда като „непроверено“, докато други пътници не го потвърдят.`, `Stop: <b>${esc(stop.name)}</b>. Copy the times from the sign at the stop or bus station. It shows as “unverified” until other passengers confirm it.`)}</p>
+    <input id="sgLine" placeholder="${L("Линия или превозвач (по желание)", "Line or operator (optional)")}"><input id="sgTo" placeholder="${L("Посока, например „към Бургас“", "Direction, e.g. “to Burgas”")}">
+    <textarea id="sgTimes" rows="3" placeholder="${L("Часове, например 06:40 09:15 13:30 17:45", "Times, e.g. 06:40 09:15 13:30 17:45")}"></textarea>
+    <div class="days">${days.map((d, i) => `<label><input type="checkbox" data-d="${i}" ${i < 5 ? "checked" : ""}> ${d}</label>`).join("")}</div>
+    <input id="sgNote" placeholder="${L("Бележка (по желание)", "Note (optional)")}"><div class="row"><button class="btn" id="sgSend">${L("Изпрати", "Send")}</button></div><div id="sgErr" class="err"></div>`);
+  $("sgSend").onclick = async () => {
+    const d = [...document.querySelectorAll("#modalBody [data-d]")].map(x => x.checked ? "1" : "0").join("");
+    const r = await call("/api/suggest", "POST", { stop, line: $("sgLine").value, to: $("sgTo").value, times: $("sgTimes").value, days: d, note: $("sgNote").value }).catch(() => ({ error: L("Няма връзка.", "No connection.") }));
+    if (r.error) return ($("sgErr").textContent = r.error);
+    closeModal(); toast(L("Благодарим! Разписанието се вижда на спирката като предложение от пътник.", "Thanks! The timetable appears at the stop as a passenger suggestion."));
+  };
+}
+async function suggestList(lat, lon) {
+  const list = await fetch(`/api/suggest?lat=${lat}&lon=${lon}`).then(r => r.json()).catch(() => []);
+  if (!list.length) return "";
+  const dn = d => d === "1111111" ? L("всеки ден", "daily") : d === "1111100" ? L("делник", "weekdays") : d === "0000011" ? L("събота и неделя", "weekends") : [...d].map((v, i) => v === "1" ? [L("пн", "Mo"), L("вт", "Tu"), L("ср", "We"), L("чт", "Th"), L("пт", "Fr"), L("сб", "Sa"), L("нд", "Su")][i] : "").filter(Boolean).join(", ");
+  return `<div class="sug"><b>${L("От пътници (непроверено)", "From passengers (unverified)")}</b>${list.map(s => `<div>${s.line ? `<em>${esc(s.line)}</em> ` : ""}${s.to ? esc(s.to) + ": " : ""}${s.times.join(", ")} · ${dn(s.days)}${s.confirms ? ` · ${L("потвърдено от", "confirmed by")} ${s.confirms}` : ""}${me ? ` <button class="mini" data-conf="${s.id}">${L("Потвърждавам", "Confirm")}</button>` : ""}</div>`).join("")}</div>`;
+}
+
+// 9. снимки и описание на спирките (включва се от настройките, добавя се с бутон)
+async function stopInfoHtml(lat, lon) {
+  const s = await fetch(`/api/stopinfo?lat=${lat}&lon=${lon}`).then(r => r.json()).catch(() => null);
+  if (!s) return `<div class="sinfo sub">${L("Още няма описание на спирката.", "No description of this stop yet.")}</div>`;
+  const f = s.flags, yes = k => f.votes && f[k] / f.votes >= .5;
+  const tags = [["shelter", L("навес", "shelter")], ["bench", L("пейка", "bench")], ["ramp", L("достъп с количка", "step-free")], ["light", L("осветление", "lighting")]].map(([k, n]) => `<span class="tag ${yes(k) ? "on" : ""}">${yes(k) ? "✓" : "✗"} ${n}</span>`).join("");
+  return `<div class="sinfo">${f.votes ? `<div>${tags} <span class="sub">(${f.votes} ${L("отговора", "answers")})</span></div>` : ""}${s.photos.map(p => `<img src="${p.data}" alt="${L("снимка на спирката", "stop photo")}">`).join("")}${s.notes.map(n => `<p>„${esc(n.text)}“</p>`).join("")}</div>`;
+}
+function stopInfoForm(stop) {
+  modalHtml(`<h3>${L("Опиши спирката", "Describe the stop")}</h3><p class="hint">${esc(stop.name)}. ${L("Не снимай хора и регистрационни номера.", "Do not photograph people or number plates.")}</p>
+    <div class="days">${[["shelter", L("навес", "shelter")], ["bench", L("пейка", "bench")], ["ramp", L("достъп с количка", "step-free")], ["light", L("осветление", "lighting")]].map(([k, n]) => `<label><input type="checkbox" data-f="${k}"> ${n}</label>`).join("")}</div>
+    <textarea id="siText" rows="2" placeholder="${L("Къде точно спира автобусът? (по желание)", "Where exactly does the bus stop? (optional)")}"></textarea>
+    <label class="filebtn">${L("Снимка (по желание)", "Photo (optional)")} <input type="file" id="siPhoto" accept="image/*" capture="environment"></label>
+    <div class="row"><button class="btn" id="siSend">${L("Изпрати", "Send")}</button></div><div id="siErr" class="err"></div>`);
+  $("siSend").onclick = async () => {
+    const flags = {}; document.querySelectorAll("#modalBody [data-f]").forEach(x => { flags[x.dataset.f] = x.checked; });
+    let photo = null; const file = $("siPhoto").files[0];
+    if (file) photo = await shrink(file).catch(() => null);
+    const r = await fetch("/api/stopinfo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stop, flags, text: $("siText").value, photo }) }).then(x => x.json()).catch(() => ({ error: L("Няма връзка.", "No connection.") }));
+    if (r.error) return ($("siErr").textContent = r.error);
+    closeModal(); toast(L("Благодарим! Описанието е добавено.", "Thanks! The description was added."));
+  };
+}
+// снимката се смалява в браузъра до около 800 px и под 300 KB
+async function shrink(file) {
+  const img = await createImageBitmap(file), k = Math.min(1, 800 / Math.max(img.width, img.height));
+  const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  for (const q of [.75, .6, .45, .3]) { const d = c.toDataURL("image/jpeg", q); if (d.length < 390e3) return d; }
+  throw new Error("big");
+}
+
+// 1. карта за общините
+async function demandMap() {
+  const d = await fetch("/api/demand").then(r => r.json()).catch(() => null);
+  const cells = d?.cells || [];
+  modalHtml(`<h3>${L("Карта за общините: къде липсва транспорт", "Map for municipalities: where transport is missing")}</h3>
+    <p class="hint">${L("Анонимно преброяване на търсенията извън София, Пловдив и Бургас, при които няма автобус или влак, има участък без линия, чака се над 2 часа или няма разписание. Записва се само район от около 2 км, без потребител и без точен адрес.", "Anonymous count of searches outside Sofia, Plovdiv and Burgas where there is no bus or train, a part without a line, a wait of over 2 hours, or no timetable. Only an area of about 2 km is stored, with no user and no exact address.")}</p>
+    ${cells.length ? `<table class="dem"><tr><th>${L("Район", "Area")}</th><th>${L("Търсения", "Searches")}</th><th>${L("Без линия", "No line")}</th><th>${L("Над 2 ч чакане", "Wait > 2 h")}</th><th>${L("Без разписание", "No timetable")}</th></tr>${cells.slice(0, 25).map(c => `<tr><td>${esc(c.place || `${c.lat}, ${c.lon}`)}</td><td>${c.n}</td><td>${c.none + c.gap}</td><td>${c.wait}</td><td>${c.nosched}</td></tr>`).join("")}</table>
+      <div class="row"><button class="btn" id="demShow">${L("Покажи на картата", "Show on the map")}</button></div>` : `<p>${L("Още няма събрани търсения.", "No searches collected yet.")}</p>`}`);
+  const b = $("demShow"); if (b) b.onclick = () => { closeModal(); showDemand(cells); };
+}
+function showDemand(cells) {
+  const fc = { type: "FeatureCollection", features: cells.map(c => ({ type: "Feature", geometry: { type: "Point", coordinates: [c.lon, c.lat] }, properties: { n: c.n } })) };
+  if (map.getSource("demand")) map.getSource("demand").setData(fc);
+  else { map.addSource("demand", { type: "geojson", data: fc }); map.addLayer({ id: "demand", type: "circle", source: "demand", paint: { "circle-color": "#d62828", "circle-opacity": .45, "circle-stroke-color": "#8a1515", "circle-stroke-width": 1, "circle-radius": ["interpolate", ["linear"], ["sqrt", ["get", "n"]], 1, 6, 10, 26] } }); }
+  if (!$("demChip")) { document.body.insertAdjacentHTML("beforeend", `<button id="demChip" class="demchip">${L("Скрий картата за общините", "Hide the municipal map")} ✕</button>`); $("demChip").onclick = () => { if (map.getLayer("demand")) map.removeLayer("demand"); if (map.getSource("demand")) map.removeSource("demand"); $("demChip").remove(); }; }
+  if (cells.length) fit(cells.map(c => [c.lat, c.lon]));
+}
+
+// 7. офлайн режим: последните маршрути се пазят в телефона, страницата се отваря и без интернет
+function offlineSave(list) {
+  if (!X().offline || !Array.isArray(list) || !list.length) return;
+  const all = store.get("kr-offline", []).filter(x => !(x.from.label === place.from.label && x.to.label === place.to.label));
+  all.unshift({ from: place.from, to: place.to, at: Date.now(), options: list });
+  store.set("kr-offline", all.slice(0, 8));
+}
+function offlineFallback() {
+  if (!X().offline) return null;
+  const all = store.get("kr-offline", []);
+  const hit = all.find(x => x.from.label === place.from.label && x.to.label === place.to.label);
+  return { hit, all };
+}
+function setOffline(on) {
+  if (!("serviceWorker" in navigator)) return;
+  if (on) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  else navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
+}
+
+// 10. ученическа карта: напомняне преди изтичане
+function cardReminder() {
+  if (!X().student || !me?.data.card?.until) return "";
+  const days = Math.ceil((new Date(me.data.card.until) - new Date()) / 864e5);
+  if (days > 7) return "";
+  return `<div class="lastbus">${uiIcon("school", 20)} <div><b>${days < 0 ? L("Ученическата карта е изтекла", "Your student card has expired") : L(`Ученическата карта изтича след ${days} дни`, `Your student card expires in ${days} days`)}</b><br><span class="sub">${L("Валидна до", "Valid until")} ${esc(me.data.card.until)}</span></div></div>`;
 }
 
 // ---------- Запазени маршрути ----------
@@ -718,7 +946,12 @@ function openProfile(focus) {
     <div class="seg wrap">${MAP_TYPES().map(([v, n, ic, c]) => `<button data-mapt="${v}" class="${(settings.map || "auto") === v ? "on" : ""}">${uiIcon(ic, 18, c)} ${n}</button>`).join("")}</div>
     <h4>${L("Достъпност", "Accessibility")}</h4>
     <label class="switch"><input type="checkbox" id="pLarge" ${settings.large ? "checked" : ""}><span></span> ${L("Големи букви и бутони", "Large text and buttons")}</label>
+    <h4>${L("Допълнителни функции", "Extra features")}</h4>
+    ${EXTRA_OPTS().map(([k, n]) => `<label class="switch"><input type="checkbox" data-x="${k}" ${X()[k] ? "checked" : ""}><span></span> ${n}</label>`).join("")}
+    ${X().prices ? `<label class="pfield">${L("Цена на горивото (€ за литър)", "Fuel price (€ per litre)")} <input id="pFuel" type="number" step="0.01" min="0.5" max="5" value="${settings.fuel || ""}" placeholder="${L("напр. 1,40", "e.g. 1.40")}"></label>` : ""}
+    ${X().student && me ? `<label class="pfield">${L("Ученическа карта: валидна до", "Student card: valid until")} <input id="pCard" type="date" value="${me.data.card?.until || ""}"></label>` : ""}
     <h4>${L("Още", "More")}</h4>
+    <button class="linkrow" id="pDemand">${uiIcon("map")} ${L("Карта за общините: къде липсва транспорт", "Map for municipalities: where transport is missing")}</button>
     <button class="linkrow" id="pPhone">${uiIcon("phone")} ${L("Пътувам (приложение за телефона)", "Riding (phone app)")}</button>
     <button class="linkrow" id="pInfo">${uiIcon("info")} ${L("Как работи и откъде са данните", "How it works and data sources")}</button>
     ${me ? `<button class="linkrow" id="pOut">${uiIcon("logout")} ${L("Изход", "Log out")}</button><button class="linkrow danger" id="pDel">${L("Изтрий профила", "Delete profile")}</button>` : ""}`;
@@ -728,6 +961,10 @@ function openProfile(focus) {
   $("profile").querySelectorAll("[data-mapt]").forEach(b => b.onclick = () => setMapType(b.dataset.mapt));
   $("profile").querySelectorAll("[data-lang]").forEach(b => b.onclick = () => { settings.lang = b.dataset.lang; saveSettings(); applyLang(); openProfile(); });
   $("pLarge").onchange = e => { settings.large = e.target.checked; saveSettings(); };
+  $("profile").querySelectorAll("[data-x]").forEach(c => c.onchange = () => { settings.x = { ...X(), [c.dataset.x]: c.checked }; if (c.dataset.x === "offline") setOffline(c.checked); if (c.dataset.x === "voice" && c.checked) say(L("Гласовите съобщения са включени", "Voice announcements are on")); saveSettings(); openProfile(); refreshView(); });
+  const fu = $("pFuel"); if (fu) fu.onchange = () => { settings.fuel = +String(fu.value).replace(",", ".") || null; saveSettings(); refreshView(); };
+  const ca = $("pCard"); if (ca) ca.onchange = async () => { const r = await call("/api/me", "PUT", { card: ca.value ? { type: "pupil", until: ca.value } : null }); if (r.data) me.data = r.data; };
+  $("pDemand").onclick = () => { closeProfile(); demandMap(); };
   $("pPhone").onclick = () => { closeProfile(); modal(L("tplPhone", "tplPhoneEn")); };
   $("pInfo").onclick = () => { closeProfile(); modal(L("tplInfo", "tplInfoEn")); };
   if (!me) {
@@ -776,7 +1013,7 @@ function modal(tpl) {
   $("modal").classList.remove("hidden");
   $("modalBody").querySelectorAll(".phoneUrl").forEach(x => (x.textContent = `${location.origin}/phone.html`));
 }
-$("modalClose").onclick = () => { $("modal").classList.add("hidden"); $("modalBody").innerHTML = ""; };
+$("modalClose").onclick = () => closeModal();
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.remove("hidden"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.add("hidden"), 4000); }
 
 function welcome() {
@@ -799,6 +1036,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => sett
 
 (async function init() {
   applySettings();
+  if (X().offline) setOffline(true);
   updateAvatar();
   $("clock").textContent = new Date().toLocaleTimeString("bg-BG", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Sofia" });
   applyLang();

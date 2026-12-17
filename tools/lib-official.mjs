@@ -129,7 +129,7 @@ const toMin = t => { const [h, m] = t.split(":").map(Number); return h * 60 + m;
  * Една линия: stops = [{ n, lat, lon, snap? }], trips = [{ t: "HH:MM", d: "1111100", times?: [мин от началото или null за всяка спирка] }]
  * Връща обект за data-official (v2) или null, ако няма път.
  */
-export async function buildLine({ id, name, operator, network, source, kind = "извънградска", stops, trips }) {
+export async function buildLine({ id, name, operator, network, source, kind = "извънградска", stops, trips, prices }) {
   const g = await road(stops);
   if (!g) return null;
   const st = stops.map((s, i) => s.snap ? { n: s.n, lat: g.snapped[i][1], lon: g.snapped[i][0] } : { n: s.n, lat: s.lat, lon: s.lon });
@@ -137,7 +137,8 @@ export async function buildLine({ id, name, operator, network, source, kind = "�
   const est = [0]; let acc = 0;
   g.legs.forEach(([s]) => { acc += s * 1.15 / 60 + 1; est.push(acc); });
   const tr = trips.map(t => {
-    if (!t.times) return { t: t.t, d: t.d, o: est.map(Math.round) };
+    const sc = t.s ? { s: 1 } : {};
+    if (!t.times) return { t: t.t, d: t.d, o: est.map(Math.round), ...sc };
     // известните часове се пазят, между тях се разпределя по пътя
     const o = t.times.slice();
     // час, по който автобусът би карал над 110 км/ч от предишната спирка, е грешка в източника: пропуска се
@@ -151,9 +152,9 @@ export async function buildLine({ id, name, operator, network, source, kind = "�
       const a = known.filter(k => k < i).at(-1), b = known.find(k => k > i);
       o[i] = b == null ? o[a] + (est[i] - est[a]) : o[a] + (o[b] - o[a]) * (est[i] - est[a]) / ((est[b] - est[a]) || 1);
     }
-    return { t: t.t, d: t.d, o: o.map(Math.round) };
+    return { t: t.t, d: t.d, o: o.map(Math.round), ...sc };
   });
   const km = g.legs.reduce((a, l) => a + l[1], 0) / 1000;
-  return { id, ref: "", name, kind, operator, network, source, geom: g.geom, stops: st, km: +km.toFixed(1), trips: tr };
+  return { id, ref: "", name, kind, operator, network, source, geom: g.geom, stops: st, km: +km.toFixed(1), trips: tr, ...(prices && prices.some(x => x != null) ? { prices } : {}) };
 }
 export { toMin };

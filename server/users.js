@@ -64,7 +64,12 @@ export class Users {
     const d = w.user.data;
     if (data.places) for (const k of ["home", "work", "school"]) if (k in data.places) d.places[k] = clean(data.places[k]);
     if (Array.isArray(data.routes)) d.routes = data.routes.slice(0, 30).map(r => ({ from: clean(r.from), to: clean(r.to), name: String(r.name || "").slice(0, 60) })).filter(r => r.from && r.to);
-    if (data.settings) d.settings = { theme: ["dark", "auto"].includes(data.settings.theme) ? data.settings.theme : "light", large: !!data.settings.large, lang: data.settings.lang === "en" ? "en" : "bg", prefs: (Array.isArray(data.settings.prefs) ? data.settings.prefs : []).filter(x => ["lesswalk", "notransfer", "notrain", "access"].includes(x)), map: ["light", "grey", "satellite", "terrain"].includes(data.settings.map) ? data.settings.map : "auto" };
+    if (data.settings) d.settings = { theme: ["dark", "auto"].includes(data.settings.theme) ? data.settings.theme : "light", large: !!data.settings.large, lang: data.settings.lang === "en" ? "en" : "bg", prefs: (Array.isArray(data.settings.prefs) ? data.settings.prefs : []).filter(x => ["lesswalk", "notransfer", "notrain", "access", "student"].includes(x)), map: ["light", "grey", "satellite", "terrain"].includes(data.settings.map) ? data.settings.map : "auto",
+      // допълнителни функции, които се включват от настройките
+      x: Object.fromEntries(["lastBus", "prices", "offline", "voice", "stopInfo", "student"].map(k => [k, !!data.settings.x?.[k]])),
+      fuel: Number.isFinite(+data.settings.fuel) && +data.settings.fuel > 0 && +data.settings.fuel < 10 ? +(+data.settings.fuel).toFixed(2) : null };
+    // ученическа карта: само вид и дата на валидност (без номер)
+    if (data.card !== undefined) d.card = data.card && /^\d{4}-\d\d-\d\d$/.test(data.card.until || "") ? { type: ["student", "pupil"].includes(data.card.type) ? data.card.type : "pupil", until: data.card.until } : null;
     this.save();
     return { ok: true, data: d };
   }

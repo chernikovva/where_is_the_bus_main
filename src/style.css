@@ -343,3 +343,29 @@ html[data-map="grey"] #map { background: #3c3f44; }
 .prov b { display: flex; align-items: center; gap: .45rem; font-size: .95rem; }
 .prov p { margin: .45rem 0 0; font-size: .86rem; line-height: 1.55; color: var(--ink); }
 .prov.small { margin: .45rem 0; padding: .45rem .6rem; font-size: .8rem; line-height: 1.45; display: flex; gap: .45rem; align-items: flex-start; }
+
+/* Допълнителни функции за пътниците от провинцията */
+.pfield { display: block; font-size: .85rem; color: var(--muted); margin: .3rem 0 .6rem; }
+.pfield input { margin-top: .25rem; }
+.money { margin-top: .45rem; font-size: .82rem; }
+.money .sub, .rel.sub, .sub { color: var(--muted); font-size: .8rem; }
+.lastbus { display: flex; align-items: center; gap: .6rem; padding: .7rem .8rem; margin-bottom: .6rem; border-radius: 8px; background: var(--warnbg); color: var(--ink); border: 1.5px solid var(--warn); }
+.lastbus > div { flex: 1; }
+.rel { font-size: .82rem; margin-top: .35rem; }
+.reports { margin-top: .4rem; font-size: .82rem; }
+.reports ul { margin: .2rem 0 .3rem 1rem; padding: 0; color: var(--warn); }
+.rbtns { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
+.waiting { margin-top: .4rem; padding: .5rem .6rem; border-radius: 8px; background: var(--warnbg); color: var(--ink); font-weight: 600; }
+.warnbtn { background: var(--warn); color: #fff; border-color: var(--warn); width: 100%; margin: .4rem 0; }
+.tag { display: inline-block; font-size: .75rem; padding: .05rem .4rem; border-radius: 6px; border: 1px solid var(--border); color: var(--muted); margin: .15rem .2rem .15rem 0; }
+.tag.on { color: var(--ok); border-color: var(--ok); background: var(--okbg); }
+.sextra { margin-top: .4rem; border-top: 1px solid var(--line); padding-top: .35rem; font-size: .82rem; }
+.sug em { font-style: normal; font-weight: 700; }
+.sinfo img { width: 100%; border-radius: 6px; margin-top: .3rem; }
+.sinfo p { margin: .25rem 0; font-style: italic; }
+.days { display: flex; flex-wrap: wrap; gap: .5rem; margin: .4rem 0; font-size: .9rem; }
+#modalBody textarea, #modalBody input:not([type=checkbox]):not([type=file]) { width: 100%; padding: .6rem .7rem; border-radius: 8px; border: 1.5px solid var(--border); background: var(--card2); color: var(--ink); font: inherit; margin-bottom: .45rem; }
+.filebtn { display: block; font-size: .9rem; margin: .3rem 0; }
+table.dem { width: 100%; border-collapse: collapse; font-size: .85rem; }
+table.dem th, table.dem td { padding: .3rem .4rem; border-bottom: 1px solid var(--line); text-align: left; }
+.demchip { position: fixed; top: 4.5rem; right: 1rem; z-index: 30; border: 1.5px solid var(--bad); background: var(--card); color: var(--ink); border-radius: 8px; padding: .45rem .7rem; cursor: pointer; box-shadow: var(--shadow); }

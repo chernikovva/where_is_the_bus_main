@@ -30,7 +30,7 @@ for (const d of dates) for (const kind of ["dep", "arr"]) {
     const dep = c.match(/Тръгва<\/span>\s*(\d{1,2}:\d\d)/)?.[1], arr = c.match(/Пристига<\/span>\s*(\d{1,2}:\d\d)/)?.[1];
     const name = un(c.match(/class="bus-direction">([\s\S]*?)<\/div>/)?.[1] || "");
     const ul = c.match(/<ul class="bus-stops">([\s\S]*?)<\/ul>/)?.[1] || "";
-    const stops = [...ul.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map(m => { const t = un(m[1]); const mm = t.match(/^(.*?)\s*\((.*)\)\s*$/); const n = mm ? mm[1] : t; const tm = (mm ? mm[2] : "").match(/\b(\d{1,2}:\d\d)\b/); return [n.trim(), tm ? tm[1] : null]; });
+    const stops = [...ul.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map(m => { const t = un(m[1]); const mm = t.match(/^(.*?)\s*\((.*)\)\s*$/); const n = mm ? mm[1] : t; const tm = (mm ? mm[2] : "").match(/\b(\d{1,2}:\d\d)\b/); const pr = (mm ? mm[2] : "").match(/Цена\s*([\d.,]+)\s*€/); return [n.trim(), tm ? tm[1] : null, pr ? +pr[1].replace(",", ".") : null]; });
     const days = [...c.matchAll(/<span class="([^"]*)" title="(?:понеделник|вторник|сряда|четвъртък|петък|събота|неделя)"/g)].map(m => m[1].includes("travels") ? "1" : "0").join("");
     const carrier = un(c.match(/class="bus-carrier">([\s\S]*?)<\/div>/)?.[1] || "");
     const id = c.match(/\/schedule\/(\d+)/)?.[1] || name;
@@ -63,6 +63,8 @@ for (const c of cards.values()) {
   const key = stops.map(s => s.n).join(">") + "|" + c.carrier;
   if (!lines.has(key)) lines.set(key, { name: stops[0].n.split(",")[0] + " – " + stops.at(-1).n.split(",")[0], operator: c.carrier, stops, trips: [] });
   const L = lines.get(key);
+  // цена от началната спирка (София) до всяка спирка, ако е дадена
+  if (c.kind === "dep") { L.pr = L.pr || keep.map(() => []); keep.forEach((i, j) => { if (st[i][2] != null) L.pr[j].push(st[i][2]); }); }
   if (!L.trips.some(x => x.t === t)) L.trips.push({ t, d: c.days, times });
   else { const x = L.trips.find(x => x.t === t); x.d = [...x.d].map((v, i) => v === "1" || c.days[i] === "1" ? "1" : "0").join(""); }
 }
@@ -71,7 +73,7 @@ const out = [];
 let k = 0;
 for (const L of lines.values()) {
   k++;
-  const l = await buildLine({ id: `OFF-SF${k}`, name: L.name, operator: L.operator.replace(/\s+(ООД|ЕООД|АД|ЕТ|ДЗЗД)$/i, ""), network: "Централна автогара София", source: BASE, stops: L.stops, trips: L.trips });
+  const l = await buildLine({ id: `OFF-SF${k}`, name: L.name, operator: L.operator.replace(/\s+(ООД|ЕООД|АД|ЕТ|ДЗЗД)$/i, ""), network: "Централна автогара София", source: BASE, stops: L.stops, trips: L.trips, prices: L.pr ? L.pr.map(a => a.length ? a.sort((x, y) => x - y)[a.length >> 1] : null) : null });
   if (l) out.push(l);
   if (k % 20 === 0) { saveCache(); console.log(`${k}/${lines.size}`); }
 }

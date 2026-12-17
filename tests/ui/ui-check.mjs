@@ -187,6 +187,35 @@ await check("сървърна грешка не оставя вечно „Тъ�
   expect(await page.locator(".note").count() === 1, "няма съобщение за грешка");
   await page.unroute("**/api/plan**");
 });
+await check("допълнителни функции: превключвателите се пазят", async () => {
+  await page.goto(`${BASE}/?test=1`, { waitUntil: "domcontentloaded" }); await page.waitForSelector(".welcome h2");
+  await page.click("#avatar");
+  expect(await page.locator("[data-x]").count() === 6, "няма 6 превключвателя");
+  await page.locator('[data-x="prices"]').check({ force: true }); await page.waitForSelector("#pFuel");
+  await page.fill("#pFuel", "1.4"); await page.locator("#pFuel").dispatchEvent("change");
+  await page.click("#pClose");
+  const st = await page.evaluate(() => JSON.parse(localStorage.getItem("kr-settings")));
+  expect(st.x.prices === true && st.fuel === 1.4, "настройките не са запазени");
+});
+await check("цена и CO₂ при включена функция; сигнали извън големите градове", async () => {
+  await plan("Средец", "Бургас");
+  expect(await page.locator(".opt .money").count() > 0, "няма ред с цена");
+  await page.locator(".opt").first().click();
+  await page.waitForSelector(".reports .rbtns button", { timeout: 10000 });
+  expect(await page.locator(".reports .rbtns button").count() === 3, "няма трите бутона за сигнал");
+  expect(await page.locator(".rel").count() > 0, "няма ред за точност");
+  await page.locator(".reports .rbtns button").nth(1).click();
+  await page.waitForSelector(".reports li", { timeout: 10000 });
+  await page.click("#back");
+});
+await check("карта за общините се отваря от профила", async () => {
+  await page.click("#avatar"); await page.click("#pDemand");
+  await page.waitForSelector("#modalBody h3", { timeout: 10000 });
+  expect((await page.textContent("#modalBody h3")).includes("общините"), "заглавие");
+  if (await page.locator("#demShow").count()) { await page.click("#demShow"); await page.waitForSelector("#demChip"); await page.click("#demChip"); }
+  else await page.click("#modalClose");
+  await page.click("#avatar"); await page.locator('[data-x="prices"]').uncheck({ force: true }); await page.click("#pClose");
+});
 await page.close();
 
 // мобилен изглед
