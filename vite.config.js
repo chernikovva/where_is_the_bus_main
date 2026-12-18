@@ -10,5 +10,13 @@ export default defineConfig({
       server.middlewares.use((req, res, next) => { app.handle(req, res, next); });
     }
   }],
-  build: { rollupOptions: { input: { main: "index.html", phone: "phone.html" } } }
+  build: {
+    rollupOptions: {
+      input: { main: "index.html", phone: "phone.html" },
+      // библиотеката за картата (MapLibre) е отделен файл: браузърът я пази и не я тегли отново при всяка нова версия
+      output: { manualChunks: id => (id.includes("node_modules/maplibre-gl") ? "maplibre" : undefined) }
+    },
+    // MapLibre сама е около 1 MB (сгъстено около 270 KB); това е нормално за векторна карта
+    chunkSizeWarningLimit: 1100
+  }
 });
